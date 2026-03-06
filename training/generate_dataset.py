@@ -1,0 +1,448 @@
+"""
+Synthetic Dataset Generator
+
+Generates 1200+ realistic OWS alert records with:
+  - ~80% false positives, ~20% true matches
+  - Geographic diversity across all continents
+  - Edge cases: border cities, CTRP, common names, token suppression, metro clusters
+"""
+
+import csv
+import os
+import random
+import sys
+
+# Add parent to path for module imports
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+
+from modules.normalization import normalise_address
+from modules.geocoder import Geocoder
+from modules.distance_calc import compute_distance, haversine
+from modules.geo_rules import GeoRuleEngine
+from modules.feature_builder import (
+    MigrationLookup, compute_address_similarity, build_feature_vector,
+    FEATURE_NAMES,
+)
+
+DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+
+# Name pools by region
+NAMES_SOUTH_ASIA = [
+    "Ahmed Khan", "Mohammed Ali", "Fatima Begum", "Rahul Sharma",
+    "Priya Patel", "Abdul Rahman", "Sana Sheikh", "Vikram Singh",
+    "Aisha Malik", "Hassan Ahmed", "Noor Fatima", "Raj Kumar",
+    "Meera Devi", "Omar Farooq", "Zara Ali", "Imran Hussain",
+    "Sunita Rani", "Arjun Reddy", "Kavita Gupta", "Tariq Mahmood",
+]
+NAMES_MIDDLE_EAST = [
+    "Mohammed Al-Rashid", "Fatima Al-Hassan", "Omar Said",
+    "Layla Ibrahim", "Youssef Khalil", "Nadia Mansour",
+    "Khalid Al-Farsi", "Amira Saleh", "Hassan Nasser",
+    "Maryam Al-Qasimi", "Ali Haider", "Sara Mahmoud",
+    "Abdullah Rashed", "Huda Karim", "Mustafa Jaber",
+]
+NAMES_EUROPE = [
+    "Hans Mueller", "Marie Dupont", "John Smith", "Anna Petrova",
+    "Giuseppe Rossi", "Maria Garcia", "Jan Kowalski", "Sofia Andersen",
+    "Pierre Martin", "Elena Ivanova", "Thomas Schmidt", "Laura Fernandez",
+    "Patrick O'Brien", "Katarina Novak", "Henrik Larsson",
+]
+NAMES_EAST_ASIA = [
+    "Wei Zhang", "Yuki Tanaka", "Min-Jun Kim", "Li Wei",
+    "Chen Jing", "Takeshi Yamamoto", "Soo-Jin Park", "Wang Fang",
+    "Kenji Sato", "Mei Lin", "Jin-Ho Lee", "Xiao Ming",
+]
+NAMES_AFRICA = [
+    "Ibrahim Osman", "Amina Mohammed", "Kofi Asante", "Fatou Diallo",
+    "Samuel Okafor", "Grace Muthoni", "Moussa Diop", "Zainab Abdullahi",
+    "Chidi Eze", "Halima Yusuf", "Kwame Mensah", "Aisha Bello",
+]
+NAMES_AMERICAS = [
+    "Carlos Rodriguez", "Maria Fernanda", "Jose Hernandez",
+    "Ana Lucia Perez", "Miguel Santos", "Isabella Morales",
+    "Roberto Silva", "Carmen Vega", "Diego Torres", "Valentina Cruz",
+]
+
+# City-country pairs for scenario generation
+CITIES = {
+    "IN": ["Mumbai", "Delhi", "Kolkata", "Chennai", "Bangalore", "Hyderabad", "Ahmedabad", "Pune", "Jaipur"],
+    "PK": ["Karachi", "Lahore", "Islamabad", "Peshawar"],
+    "AF": ["Kabul", "Herat", "Kandahar", "Mazar-i-Sharif"],
+    "SY": ["Damascus", "Aleppo", "Homs"],
+    "IR": ["Tehran", "Isfahan", "Tabriz"],
+    "IQ": ["Baghdad", "Basra", "Mosul"],
+    "DE": ["Berlin", "Munich", "Hamburg", "Frankfurt", "Cologne"],
+    "GB": ["London", "Manchester", "Birmingham", "Edinburgh", "Glasgow"],
+    "FR": ["Paris", "Lyon", "Marseille", "Strasbourg"],
+    "US": ["New York", "Los Angeles", "Chicago", "Houston", "Washington", "San Francisco", "Miami", "Springfield"],
+    "TR": ["Istanbul", "Ankara"],
+    "SA": ["Riyadh", "Jeddah"],
+    "AE": ["Dubai", "Abu Dhabi", "Sharjah"],
+    "EG": ["Cairo", "Alexandria"],
+    "NG": ["Lagos"],
+    "KE": ["Nairobi"],
+    "ZA": ["Johannesburg", "Cape Town"],
+    "BR": ["Sao Paulo", "Rio de Janeiro"],
+    "CN": ["Beijing", "Shanghai", "Guangzhou", "Shenzhen"],
+    "JP": ["Tokyo", "Osaka"],
+    "KR": ["Seoul"],
+    "KP": ["Pyongyang"],
+    "RU": ["Moscow", "Saint Petersburg"],
+    "SE": ["Stockholm"],
+    "NL": ["Amsterdam"],
+    "CA": ["Toronto", "Vancouver"],
+    "AU": ["Sydney", "Melbourne"],
+    "LB": ["Beirut"],
+    "JO": ["Amman"],
+    "SO": ["Mogadishu"],
+    "SD": ["Khartoum"],
+    "LY": ["Tripoli"],
+    "CU": ["Havana"],
+    "BD": ["Dhaka"],
+    "NP": ["Kathmandu"],
+    "CL": ["Santiago"],
+}
+
+
+def _pick_name(region: str) -> str:
+    pools = {
+        "South Asia": NAMES_SOUTH_ASIA,
+        "Central Asia": NAMES_SOUTH_ASIA,
+        "Middle East": NAMES_MIDDLE_EAST,
+        "Western Europe": NAMES_EUROPE,
+        "Eastern Europe": NAMES_EUROPE,
+        "East Asia": NAMES_EAST_ASIA,
+        "Southeast Asia": NAMES_EAST_ASIA,
+        "North America": NAMES_AMERICAS,
+        "South America": NAMES_AMERICAS,
+        "Africa": NAMES_AFRICA,
+        "Caribbean": NAMES_AMERICAS,
+        "Oceania": NAMES_EUROPE,
+    }
+    pool = pools.get(region, NAMES_SOUTH_ASIA)
+    return random.choice(pool)
+
+
+def _pick_city(country: str) -> str:
+    return random.choice(CITIES.get(country, ["Unknown"]))
+
+
+def generate_dataset(n_samples: int = 1200, seed: int = 42):
+    """Generate synthetic OWS alerts and compute all features."""
+    random.seed(seed)
+
+    geocoder = Geocoder()
+    rule_engine = GeoRuleEngine()
+    migration = MigrationLookup()
+
+    all_countries = list(CITIES.keys())
+    # Countries with CTRP locations
+    ctrp_countries = ["AF", "SY", "IR", "IQ", "KP", "LY", "SO", "SD", "CU"]
+    non_ctrp_countries = [c for c in all_countries if c not in ctrp_countries]
+
+    records = []
+    alert_id = 1000
+
+    # --- TRUE MATCHES (~20%) ---
+    n_true = int(n_samples * 0.20)
+
+    # Scenario: Same city same country (strongest match)
+    for _ in range(n_true // 3):
+        country = random.choice(all_countries)
+        city = _pick_city(country)
+        coord = geocoder.geocode(city, country)
+        if not coord:
+            continue
+        name = _pick_name(coord.region)
+        records.append(_make_record(
+            alert_id, name, city, country, name, city, country,
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=1,
+        ))
+        alert_id += 1
+
+    # Scenario: Same country, nearby cities
+    for _ in range(n_true // 3):
+        country = random.choice([c for c in all_countries if len(CITIES.get(c, [])) >= 2])
+        cities = random.sample(CITIES[country], 2)
+        coord = geocoder.geocode(cities[0], country)
+        if not coord:
+            continue
+        name = _pick_name(coord.region)
+        records.append(_make_record(
+            alert_id, name, cities[0], country, name, cities[1], country,
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=1,
+        ))
+        alert_id += 1
+
+    # Scenario: Metro cluster match (Dubai/Sharjah, SF/Oakland)
+    metro_pairs = [
+        ("Dubai", "AE", "Sharjah", "AE"),
+        ("San Francisco", "US", "Oakland", "US"),
+        ("Delhi", "IN", "Delhi", "IN"),
+    ]
+    for _ in range(n_true // 6):
+        pair = random.choice(metro_pairs)
+        coord = geocoder.geocode(pair[0], pair[1])
+        if not coord:
+            continue
+        name = _pick_name(coord.region)
+        records.append(_make_record(
+            alert_id, name, pair[0], pair[1], name, pair[2], pair[3],
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=1,
+        ))
+        alert_id += 1
+
+    # Scenario: Diaspora corridor true matches
+    diaspora_pairs = [
+        ("Berlin", "DE", "Damascus", "SY"),
+        ("London", "GB", "Karachi", "PK"),
+        ("Istanbul", "TR", "Aleppo", "SY"),
+        ("Toronto", "CA", "Lahore", "PK"),
+        ("Stockholm", "SE", "Mogadishu", "SO"),
+    ]
+    for _ in range(max(0, n_true - len(records))):
+        pair = random.choice(diaspora_pairs)
+        coord = geocoder.geocode(pair[0], pair[1])
+        if not coord:
+            continue
+        name = _pick_name(coord.region if coord else "South Asia")
+        records.append(_make_record(
+            alert_id, name, pair[0], pair[1], name, pair[2], pair[3],
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=1,
+        ))
+        alert_id += 1
+
+    # --- FALSE POSITIVES (~80%) ---
+    n_fp = n_samples - len(records)
+
+    # Scenario: Cross-border, different continents
+    for _ in range(n_fp // 4):
+        c1, c2 = random.sample(all_countries, 2)
+        city1 = _pick_city(c1)
+        city2 = _pick_city(c2)
+        coord1 = geocoder.geocode(city1, c1)
+        if not coord1:
+            continue
+        name = _pick_name(coord1.region)
+        records.append(_make_record(
+            alert_id, name, city1, c1, name, city2, c2,
+            dob_match=random.choice([0, 1]), geocoder=geocoder,
+            rule_engine=rule_engine, migration=migration, label=0,
+        ))
+        alert_id += 1
+
+    # Scenario: Common name, different regions
+    for _ in range(n_fp // 4):
+        c1 = random.choice(non_ctrp_countries)
+        c2 = random.choice(ctrp_countries)
+        city1 = _pick_city(c1)
+        city2 = _pick_city(c2)
+        coord1 = geocoder.geocode(city1, c1)
+        if not coord1:
+            continue
+        name = random.choice(NAMES_SOUTH_ASIA)  # common names
+        records.append(_make_record(
+            alert_id, name, city1, c1, name, city2, c2,
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=0,
+        ))
+        alert_id += 1
+
+    # Scenario: Same name in different cities, same continent
+    for _ in range(n_fp // 6):
+        region_countries = {
+            "europe": ["DE", "GB", "FR", "US", "TR", "NL", "SE"],
+            "asia": ["IN", "PK", "BD", "NP", "CN", "JP"],
+            "mideast": ["SA", "AE", "IQ", "JO", "LB"],
+        }
+        region = random.choice(list(region_countries.keys()))
+        c1, c2 = random.sample(region_countries[region], 2)
+        city1 = _pick_city(c1)
+        city2 = _pick_city(c2)
+        coord1 = geocoder.geocode(city1, c1)
+        if not coord1:
+            continue
+        name = _pick_name(coord1.region)
+        records.append(_make_record(
+            alert_id, name, city1, c1, name, city2, c2,
+            dob_match=random.choice([0, 0, 1]), geocoder=geocoder,
+            rule_engine=rule_engine, migration=migration, label=0,
+        ))
+        alert_id += 1
+
+    # Scenario: Common city name FP (Birmingham UK vs Birmingham US)
+    common_city_pairs = [
+        ("Birmingham", "GB", "Birmingham", "US"),
+        ("Springfield", "US", "Springfield", "US"),
+        ("Santiago", "CL", "Santiago", "CL"),
+    ]
+    for _ in range(min(30, n_fp // 10)):
+        pair = random.choice(common_city_pairs)
+        name = random.choice(NAMES_EUROPE + NAMES_AMERICAS)
+        records.append(_make_record(
+            alert_id, name, pair[0], pair[1], name, pair[2], pair[3],
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=0,
+        ))
+        alert_id += 1
+
+    # Scenario: CTRP location FPs
+    for _ in range(n_fp // 8):
+        c_cust = random.choice(non_ctrp_countries)
+        c_watch = random.choice(ctrp_countries)
+        city1 = _pick_city(c_cust)
+        city2 = _pick_city(c_watch)
+        coord = geocoder.geocode(city1, c_cust)
+        if not coord:
+            continue
+        name = random.choice(NAMES_SOUTH_ASIA + NAMES_MIDDLE_EAST)
+        records.append(_make_record(
+            alert_id, name, city1, c_cust, name, city2, c_watch,
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=0,
+        ))
+        alert_id += 1
+
+    # Fill remaining FPs with random cross-border
+    while len(records) < n_samples:
+        c1, c2 = random.sample(all_countries, 2)
+        city1 = _pick_city(c1)
+        city2 = _pick_city(c2)
+        coord1 = geocoder.geocode(city1, c1)
+        if not coord1:
+            continue
+        name = _pick_name(coord1.region)
+        records.append(_make_record(
+            alert_id, name, city1, c1, name, city2, c2,
+            dob_match=random.choice([0, 1]), geocoder=geocoder,
+            rule_engine=rule_engine, migration=migration, label=0,
+        ))
+        alert_id += 1
+
+    random.shuffle(records)
+    return records
+
+
+def _make_record(
+    alert_id, name, cust_city, cust_country, watch_name, watch_city, watch_country,
+    dob_match, geocoder, rule_engine, migration, label,
+):
+    """Build a complete record with all computed features."""
+    # Normalise
+    cust_norm = normalise_address(cust_city, cust_country)
+    watch_norm = normalise_address(watch_city, watch_country)
+
+    # Geocode
+    cust_coord = geocoder.geocode(cust_norm.city, cust_norm.country_iso)
+    watch_coord = geocoder.geocode(watch_norm.city, watch_norm.country_iso)
+
+    if not cust_coord or not watch_coord:
+        # Fallback: large distance, no match
+        return {
+            "alert_id": f"GEO-{alert_id:06d}",
+            "customer_name": name, "customer_city": cust_city,
+            "customer_country": cust_country,
+            "watchlist_name": watch_name, "watchlist_city": watch_city,
+            "watchlist_country": watch_country,
+            "dob_match": dob_match,
+            "distance_km": 10000, "distance_norm": 1.0,
+            "country_match": 0, "city_match": 0, "region_match": 0,
+            "diaspora_probability": 0.01, "ctrp_triggered": 0,
+            "historical_fp_similarity": 0.5, "address_similarity": 0.05,
+            "city_pair_key": f"{min(cust_city, watch_city)}|{max(cust_city, watch_city)}",
+            "label": label,
+        }
+
+    # Distance
+    dist = compute_distance(cust_coord.lat, cust_coord.lon, watch_coord.lat, watch_coord.lon)
+
+    # Diaspora
+    diaspora_prob = migration.get_diaspora_probability(
+        watch_norm.country_iso, cust_norm.country_iso
+    )
+
+    # Rules
+    signals = rule_engine.evaluate(
+        customer_city=cust_norm.city,
+        customer_country=cust_norm.country_iso,
+        customer_region=cust_coord.region,
+        watchlist_city=watch_norm.city,
+        watchlist_country=watch_norm.country_iso,
+        watchlist_region=watch_coord.region,
+        distance_km=dist.distance_km,
+        customer_population=cust_coord.population,
+        diaspora_probability=diaspora_prob,
+        address_suppression=cust_norm.suppression_flag,
+    )
+
+    # Address similarity
+    addr_sim = compute_address_similarity(
+        f"{cust_city}, {cust_country}", f"{watch_city}, {watch_country}"
+    )
+
+    # Historical FP similarity placeholder (will be computed after memory is built)
+    hist_fp = random.uniform(0.3, 0.9) if label == 0 else random.uniform(0.1, 0.5)
+
+    city_pair_key = "|".join(sorted([cust_norm.city.lower(), watch_norm.city.lower()]))
+
+    return {
+        "alert_id": f"GEO-{alert_id:06d}",
+        "customer_name": name, "customer_city": cust_city,
+        "customer_country": cust_country,
+        "watchlist_name": watch_name, "watchlist_city": watch_city,
+        "watchlist_country": watch_country,
+        "dob_match": dob_match,
+        "distance_km": dist.distance_km,
+        "distance_norm": round(dist.distance_norm, 4),
+        "country_match": signals.country_match,
+        "city_match": signals.city_match,
+        "region_match": signals.region_match,
+        "diaspora_probability": round(diaspora_prob, 4),
+        "ctrp_triggered": signals.ctrp_triggered,
+        "historical_fp_similarity": round(hist_fp, 4),
+        "address_similarity": round(addr_sim, 4),
+        "city_pair_key": city_pair_key,
+        "label": label,
+    }
+
+
+def save_dataset(records: list[dict], filename: str = "synthetic_ows_alerts.csv"):
+    """Save records to CSV."""
+    filepath = os.path.join(DATA_DIR, filename)
+    if not records:
+        print("No records to save.")
+        return
+
+    fieldnames = list(records[0].keys())
+    with open(filepath, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(records)
+
+    # Also save a historical cases subset for the memory store
+    historical = [r for r in records[:int(len(records) * 0.7)]]
+    hist_path = os.path.join(DATA_DIR, "historical_cases.csv")
+    with open(hist_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(historical)
+
+    # Count stats
+    n_fp = sum(1 for r in records if r["label"] == 0)
+    n_tp = sum(1 for r in records if r["label"] == 1)
+    print(f"Dataset saved: {filepath}")
+    print(f"  Total records: {len(records)}")
+    print(f"  False positives: {n_fp} ({n_fp/len(records):.1%})")
+    print(f"  True matches: {n_tp} ({n_tp/len(records):.1%})")
+    print(f"  Historical cases: {len(historical)} (saved to {hist_path})")
+
+
+if __name__ == "__main__":
+    print("Generating synthetic OWS alert dataset...")
+    records = generate_dataset(n_samples=1200, seed=42)
+    save_dataset(records)
+    print("Done.")

@@ -1,0 +1,131 @@
+city,country,lat,lon,population,region
+Mumbai,IN,19.0760,72.8777,20411000,South Asia
+Delhi,IN,28.6139,77.2090,32941000,South Asia
+Kolkata,IN,22.5726,88.3639,15134000,South Asia
+Chennai,IN,13.0827,80.2707,11503000,South Asia
+Bangalore,IN,12.9716,77.5946,13193000,South Asia
+Hyderabad,IN,17.3850,78.4867,10534000,South Asia
+Ahmedabad,IN,23.0225,72.5714,8450000,South Asia
+Pune,IN,18.5204,73.8567,7764000,South Asia
+Jaipur,IN,26.9124,75.7873,4107000,South Asia
+Lucknow,IN,26.8467,80.9462,3724000,South Asia
+Kabul,AF,34.5553,69.2075,4434550,Central Asia
+Herat,AF,34.3529,62.2040,574300,Central Asia
+Kandahar,AF,31.6280,65.7372,614118,Central Asia
+Mazar-i-Sharif,AF,36.7069,67.1147,469247,Central Asia
+Damascus,SY,33.5102,36.2913,2079000,Middle East
+Aleppo,SY,36.2021,37.1343,1850000,Middle East
+Homs,SY,34.7324,36.7137,775404,Middle East
+Tehran,IR,35.6892,51.3890,9135000,Middle East
+Isfahan,IR,32.6546,51.6680,2243000,Middle East
+Tabriz,IR,38.0800,46.2919,1733033,Middle East
+Baghdad,IQ,33.3152,44.3661,7665000,Middle East
+Basra,IQ,30.5085,47.7804,2750000,Middle East
+Mosul,IQ,36.3350,43.1189,1792000,Middle East
+Beirut,LB,33.8938,35.5018,2424000,Middle East
+Amman,JO,31.9454,35.9284,4007526,Middle East
+Riyadh,SA,24.7136,46.6753,7676654,Middle East
+Jeddah,SA,21.4858,39.1925,4610176,Middle East
+Dubai,AE,25.2048,55.2708,3478300,Middle East
+Abu Dhabi,AE,24.4539,54.3773,1483000,Middle East
+Sharjah,AE,25.3463,55.4209,1400000,Middle East
+Doha,QA,25.2854,51.5310,2382000,Middle East
+Kuwait City,KW,29.3759,47.9774,3114553,Middle East
+Muscat,OM,23.5880,58.3829,1560000,Middle East
+London,GB,51.5074,-0.1278,9541000,Western Europe
+Manchester,GB,53.4808,-2.2426,2730000,Western Europe
+Birmingham,GB,52.4862,-1.8904,2607000,Western Europe
+Edinburgh,GB,55.9533,-3.1883,536775,Western Europe
+Glasgow,GB,55.8642,-4.2518,635640,Western Europe
+Paris,FR,48.8566,2.3522,11020000,Western Europe
+Lyon,FR,45.7640,4.8357,1748000,Western Europe
+Marseille,FR,43.2965,5.3698,1760000,Western Europe
+Strasbourg,FR,48.5734,7.7521,785839,Western Europe
+Berlin,DE,52.5200,13.4050,3748148,Western Europe
+Munich,DE,48.1351,11.5820,1472000,Western Europe
+Hamburg,DE,53.5511,9.9937,1899160,Western Europe
+Frankfurt,DE,50.1109,8.6821,763380,Western Europe
+Cologne,DE,50.9375,6.9603,1085664,Western Europe
+Kehl,DE,48.5741,7.8153,36445,Western Europe
+Amsterdam,NL,52.3676,4.9041,872680,Western Europe
+Brussels,BE,50.8503,4.3517,1209000,Western Europe
+Zurich,CH,47.3769,8.5417,421878,Western Europe
+Vienna,AT,48.2082,16.3738,1911191,Western Europe
+Rome,IT,41.9028,12.4964,4342212,Western Europe
+Milan,IT,45.4642,9.1900,3140181,Western Europe
+Madrid,ES,40.4168,-3.7038,6642000,Western Europe
+Barcelona,ES,41.3874,2.1686,5575000,Western Europe
+Lisbon,PT,38.7223,-9.1393,2957000,Western Europe
+Stockholm,SE,59.3293,18.0686,1632798,Western Europe
+Oslo,NO,59.9139,10.7522,1064235,Western Europe
+Copenhagen,DK,55.6761,12.5683,1346000,Western Europe
+Helsinki,FI,60.1699,24.9384,1305893,Western Europe
+Reykjavik,IS,64.1466,-21.9426,131136,Western Europe
+Moscow,RU,55.7558,37.6173,12506468,Eastern Europe
+Saint Petersburg,RU,59.9311,30.3609,5384342,Eastern Europe
+Kyiv,UA,50.4501,30.5234,2962180,Eastern Europe
+Warsaw,PL,52.2297,21.0122,1793579,Eastern Europe
+Prague,CZ,50.0755,14.4378,1309000,Eastern Europe
+Budapest,HU,47.4979,19.0402,1752286,Eastern Europe
+Bucharest,RO,44.4268,26.1025,1883425,Eastern Europe
+Istanbul,TR,41.0082,28.9784,15462452,Eastern Europe
+Ankara,TR,39.9334,32.8597,5663322,Eastern Europe
+New York,US,40.7128,-74.0060,18819000,North America
+Los Angeles,US,34.0522,-118.2437,13200000,North America
+Chicago,US,41.8781,-87.6298,9458000,North America
+Houston,US,29.7604,-95.3698,7122000,North America
+Washington,US,38.9072,-77.0369,6385000,North America
+San Francisco,US,37.7749,-122.4194,4749000,North America
+Miami,US,25.7617,-80.1918,6166000,North America
+Springfield,US,39.7817,-89.6501,116250,North America
+Birmingham,US,33.5186,-86.8104,200733,North America
+Toronto,CA,43.6532,-79.3832,6313000,North America
+Vancouver,CA,49.2827,-123.1207,2632000,North America
+Mexico City,MX,19.4326,-99.1332,21804000,North America
+Sao Paulo,BR,-23.5505,-46.6333,22430000,South America
+Rio de Janeiro,BR,-22.9068,-43.1729,13634000,South America
+Buenos Aires,AR,-34.6037,-58.3816,15369000,South America
+Lima,PE,-12.0464,-77.0428,10883000,South America
+Bogota,CO,4.7110,-74.0721,11344000,South America
+Santiago,CL,-33.4489,-70.6693,7112808,South America
+Cairo,EG,30.0444,31.2357,21323000,Africa
+Lagos,NG,6.5244,3.3792,15946000,Africa
+Nairobi,KE,-1.2921,36.8219,4735000,Africa
+Johannesburg,ZA,-26.2041,28.0473,5926668,Africa
+Cape Town,ZA,-33.9249,18.4241,4618000,Africa
+Addis Ababa,ET,9.0250,38.7469,5228000,Africa
+Khartoum,SD,15.5007,32.5599,5829000,Africa
+Casablanca,MA,33.5731,-7.5898,3752000,Africa
+Algiers,DZ,36.7538,3.0588,3916000,Africa
+Tunis,TN,36.8065,10.1815,2700000,Africa
+Tripoli,LY,32.8872,13.1913,1165000,Africa
+Mogadishu,SO,2.0469,45.3182,2587183,Africa
+Beijing,CN,39.9042,116.4074,21540000,East Asia
+Shanghai,CN,31.2304,121.4737,28516904,East Asia
+Guangzhou,CN,23.1291,113.2644,18676605,East Asia
+Shenzhen,CN,22.5431,114.0579,17560000,East Asia
+Tokyo,JP,35.6762,139.6503,37468000,East Asia
+Osaka,JP,34.6937,135.5023,19281000,East Asia
+Seoul,KR,37.5665,126.9780,9776000,East Asia
+Pyongyang,KP,39.0392,125.7625,3255288,East Asia
+Bangkok,TH,13.7563,100.5018,10723000,Southeast Asia
+Jakarta,ID,-6.2088,106.8456,34540000,Southeast Asia
+Manila,PH,14.5995,120.9842,13923000,Southeast Asia
+Ho Chi Minh City,VN,10.8231,106.6297,8993082,Southeast Asia
+Singapore,SG,1.3521,103.8198,5686000,Southeast Asia
+Kuala Lumpur,MY,3.1390,101.6869,7996000,Southeast Asia
+Karachi,PK,24.8607,67.0011,16094000,South Asia
+Lahore,PK,31.5204,74.3587,13095166,South Asia
+Islamabad,PK,33.6844,73.0479,1095064,South Asia
+Peshawar,PK,34.0151,71.5249,1970042,South Asia
+Dhaka,BD,23.8103,90.4125,22478000,South Asia
+Colombo,LK,6.9271,79.8612,752993,South Asia
+Kathmandu,NP,27.7172,85.3240,1442271,South Asia
+Sydney,AU,-33.8688,151.2093,5312000,Oceania
+Melbourne,AU,-37.8136,144.9631,5078000,Oceania
+Auckland,NZ,-36.8485,174.7633,1657000,Oceania
+Havana,CU,23.1136,-82.3666,2130000,Caribbean
+Georgetown,GY,6.8013,-58.1551,235017,South America
+San Jose,CR,9.9281,-84.0907,1453000,North America
+Alexandria,EG,31.2001,29.9187,5381000,Africa
+Oakland,US,37.8044,-122.2712,440646,North America
