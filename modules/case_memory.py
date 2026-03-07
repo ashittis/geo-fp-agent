@@ -2,14 +2,16 @@
 Historical Case Memory (N-07)
 
 Dual-strategy lookup: vector similarity + exact city-pair matching.
-Simulates pgvector-backed analyst memory using in-memory NumPy arrays.
+Phase 1: Loads from PostgreSQL historical_cases table with in-memory NumPy arrays.
 """
 
 import csv
 import os
 from dataclasses import dataclass
+from datetime import datetime
 
 import numpy as np
+
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
@@ -38,8 +40,36 @@ class CaseMemory:
         self._city_pairs: list[str] = []
         self._timestamps: list[str] = []
 
+    def load_from_db(self, before_timestamp: datetime = None):
+        """Load historical cases from PostgreSQL."""
+        from db.queries import get_historical_cases_for_memory
+
+        self._vectors.clear()
+        self._labels.clear()
+        self._city_pairs.clear()
+        self._timestamps.clear()
+
+        rows = get_historical_cases_for_memory(before_timestamp=before_timestamp)
+        for row in rows:
+            vec = np.array([
+                float(row["distance_km"]),
+                float(row["distance_norm"]),
+                float(row["country_match"]),
+                float(row["city_match"]),
+                float(row["region_match"]),
+                float(row["diaspora_probability"]),
+                float(row["ctrp_triggered"]),
+                float(row.get("historical_fp_similarity", 0.5)),
+                float(row["address_similarity"]),
+            ])
+            self._vectors.append(vec)
+            self._labels.append(int(row["analyst_label"]))
+            self._city_pairs.append(row.get("city_pair_key", ""))
+            ts = row.get("created_at", "")
+            self._timestamps.append(str(ts) if ts else "")
+
     def load_from_csv(self, filepath: str = ""):
-        """Load historical cases from CSV if it exists."""
+        """Fallback: Load historical cases from CSV."""
         if not filepath:
             filepath = os.path.join(DATA_DIR, "historical_cases.csv")
         if not os.path.exists(filepath):

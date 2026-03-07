@@ -3,13 +3,11 @@ Geo Rule Engine (N-05)
 
 10 deterministic rules that produce binary signals for the ML model.
 Rules do not make final decisions — they generate features.
+
+Phase 1: CTRP locations loaded from PostgreSQL.
 """
 
-import csv
-import os
-from dataclasses import dataclass, field
-
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+from dataclasses import dataclass
 
 # Metropolitan clusters: cities that are functionally the same urban area
 METRO_CLUSTERS = {
@@ -54,15 +52,27 @@ class GeoRuleEngine:
 
     def __init__(self):
         self._ctrp_locations: set[str] = set()
-        self._load_ctrp()
+        self._loaded = False
 
-    def _load_ctrp(self):
-        csv_path = os.path.join(DATA_DIR, "ctrp_locations.csv")
+    def load_from_db(self):
+        """Load CTRP locations from PostgreSQL."""
+        from db.queries import get_ctrp_cities
+        self._ctrp_locations = get_ctrp_cities()
+        self._loaded = True
+
+    def load_from_csv(self):
+        """Fallback: Load CTRP from CSV (for training/offline use)."""
+        import csv
+        import os
+
+        data_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+        csv_path = os.path.join(data_dir, "ctrp_locations.csv")
         if os.path.exists(csv_path):
             with open(csv_path, "r", encoding="utf-8") as f:
                 reader = csv.DictReader(f)
                 for row in reader:
                     self._ctrp_locations.add(row["city"].lower())
+        self._loaded = True
 
     def evaluate(
         self,
@@ -78,6 +88,9 @@ class GeoRuleEngine:
         address_suppression: bool,
     ) -> RuleSignals:
         """Run all 10 rules and return binary signals."""
+        if not self._loaded:
+            self.load_from_csv()
+
         signals = RuleSignals()
 
         # Rule 1: Country mismatch

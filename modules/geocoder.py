@@ -1,16 +1,12 @@
 """
 Geo Enrichment Module (N-03)
 
-Resolves normalised city+country pairs to WGS84 lat/lon coordinates
-using a local lookup table with LRU caching.
+Resolves normalised city+country pairs to WGS84 lat/lon coordinates.
+Phase 1: Loads city_coordinates from PostgreSQL into an in-memory LRU cache.
 """
 
-import csv
-import os
 from dataclasses import dataclass
 from functools import lru_cache
-
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
 
 @dataclass
@@ -25,20 +21,51 @@ class GeoCoordinate:
 
 
 class Geocoder:
-    """Local geocoder backed by city_coordinates.csv with LRU cache."""
+    """Geocoder backed by PostgreSQL city_coordinates table with LRU cache."""
 
     def __init__(self):
         self._city_db: dict[str, GeoCoordinate] = {}
-        self._load_database()
+        self._loaded = False
 
-    def _load_database(self):
-        """Load city coordinate database from CSV."""
-        csv_path = os.path.join(DATA_DIR, "city_coordinates.csv")
+    def load_from_db(self):
+        """Load city coordinate database from PostgreSQL."""
+        from db.queries import get_all_city_coordinates
+
+        rows = get_all_city_coordinates()
+        for row in rows:
+            key = self._make_key(row["city"], row["country"])
+            coord = GeoCoordinate(
+                lat=float(row["lat"]),
+                lon=float(row["lon"]),
+                city=row["city"],
+                country=row["country"],
+                population=int(row["population"]),
+                region=row["region"],
+                source="lookup",
+            )
+            self._city_db[key] = coord
+            # Also index by lowercase city name alone for fuzzy fallback
+            city_key = row["city"].lower()
+            if city_key not in self._city_db:
+                self._city_db[city_key] = coord
+
+        self._loaded = True
+
+    def load_from_csv(self):
+        """Fallback: Load from CSV (for training/offline use)."""
+        import csv
+        import os
+
+        data_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+        csv_path = os.path.join(data_dir, "city_coordinates.csv")
+        if not os.path.exists(csv_path):
+            return
+
         with open(csv_path, "r", encoding="utf-8") as f:
             reader = csv.DictReader(f)
             for row in reader:
                 key = self._make_key(row["city"], row["country"])
-                self._city_db[key] = GeoCoordinate(
+                coord = GeoCoordinate(
                     lat=float(row["lat"]),
                     lon=float(row["lon"]),
                     city=row["city"],
@@ -47,10 +74,12 @@ class Geocoder:
                     region=row["region"],
                     source="lookup",
                 )
-                # Also index by lowercase city name alone for fuzzy fallback
+                self._city_db[key] = coord
                 city_key = row["city"].lower()
                 if city_key not in self._city_db:
-                    self._city_db[city_key] = self._city_db[key]
+                    self._city_db[city_key] = coord
+
+        self._loaded = True
 
     @staticmethod
     def _make_key(city: str, country: str) -> str:
@@ -65,6 +94,9 @@ class Geocoder:
         1. Exact city|country key
         2. City-only fallback (ambiguous but useful for common cities)
         """
+        if not self._loaded:
+            self.load_from_csv()
+
         key = self._make_key(city, country_iso)
         if key in self._city_db:
             coord = self._city_db[key]

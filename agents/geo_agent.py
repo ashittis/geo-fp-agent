@@ -4,7 +4,7 @@ GeoAgent Orchestrator (N-01)
 Autonomous orchestration layer that manages tool invocation
 in a fixed pipeline: N-02 through N-09.
 
-Each node is a deterministic tool with typed inputs/outputs.
+Phase 1: Supports both PostgreSQL-backed and CSV-backed modes.
 """
 
 import os
@@ -30,7 +30,7 @@ MODEL_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "models")
 
 @dataclass
 class OWSAlert:
-    """Input alert from Oracle Watchlist Screening."""
+    """Input alert from Oracle Watchlist Screening or address change detection."""
     alert_id: str
     customer_name: str
     customer_city: str
@@ -41,6 +41,9 @@ class OWSAlert:
     dob_match: bool = True
     rule_triggered: str = "I050"
     timestamp: str = ""
+    # Phase 1 fields
+    customer_id: str = ""
+    watchlist_id: str = ""
 
 
 @dataclass
@@ -79,9 +82,14 @@ class GeoAgent:
       N-02: normalise  →  N-03: geocode  →  N-04: distance
       N-05: rules  →  N-06: features  →  N-07: memory
       N-08: predict  →  N-09: decide
+
+    Supports two modes:
+      - use_db=True  → load data from PostgreSQL (Phase 1)
+      - use_db=False → load data from CSV files (legacy)
     """
 
-    def __init__(self, model_path: str = ""):
+    def __init__(self, model_path: str = "", use_db: bool = False):
+        self.use_db = use_db
         self.geocoder = Geocoder()
         self.rule_engine = GeoRuleEngine()
         self.migration = MigrationLookup()
@@ -93,7 +101,24 @@ class GeoAgent:
             model_path = os.path.join(MODEL_DIR, "xgboost_geo_model.pkl")
         self._load_model(model_path)
 
-        # Load historical memory
+        # Load data sources
+        if use_db:
+            self._init_from_db()
+        else:
+            self._init_from_csv()
+
+    def _init_from_db(self):
+        """Initialize all modules from PostgreSQL."""
+        self.geocoder.load_from_db()
+        self.rule_engine.load_from_db()
+        self.migration.load_from_db()
+        self.memory.load_from_db()
+
+    def _init_from_csv(self):
+        """Initialize all modules from CSV files (legacy mode)."""
+        self.geocoder.load_from_csv()
+        self.rule_engine.load_from_csv()
+        self.migration.load_from_csv()
         self.memory.load_from_csv()
 
     def _load_model(self, path: str):
@@ -283,22 +308,14 @@ class GeoAgent:
     def _compute_shap(self, ctx: PipelineContext) -> list[float] | None:
         """Compute SHAP values if model supports it."""
         try:
-            import numpy as np
-            features_array = np.array([ctx.feature_vector])
-            # Use model's built-in SHAP via predict with output_margin
-            # For now, use approximate SHAP from feature importances
             importances = self.model.feature_importances_
-            # Scale by feature values relative to baseline
             shap_approx = []
             for i, (imp, val) in enumerate(zip(importances, ctx.feature_vector)):
                 if FEATURE_NAMES[i] in ("country_match", "city_match", "region_match", "ctrp_triggered"):
-                    # Binary features: direction depends on value
                     shap_approx.append(imp * (val - 0.5) * 2)
                 elif FEATURE_NAMES[i] in ("distance_km", "distance_norm"):
-                    # Distance: higher = more FP
                     shap_approx.append(-imp * min(val / 5000, 1.0))
                 elif FEATURE_NAMES[i] == "historical_fp_similarity":
-                    # Higher hist_fp = more FP
                     shap_approx.append(-imp * (val - 0.5))
                 else:
                     shap_approx.append(imp * (val - 0.5))

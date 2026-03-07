@@ -3,17 +3,15 @@ Geo Feature Builder (N-06)
 
 Assembles the 9-dimensional float feature vector from pipeline outputs,
 diaspora lookup, and address similarity computation.
+
+Phase 1: Migration data loaded from PostgreSQL.
 """
 
-import csv
-import os
 import re
 from collections import Counter
 
 from .geo_rules import RuleSignals
 from .distance_calc import DistanceResult
-
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
 # Feature names in order — used for ML input and SHAP
 FEATURE_NAMES = [
@@ -30,23 +28,37 @@ FEATURE_NAMES = [
 
 
 class MigrationLookup:
-    """Loads UN migration matrix and provides diaspora probability lookups."""
+    """Loads migration matrix and provides diaspora probability lookups."""
 
     def __init__(self):
         self._matrix: dict[str, float] = {}
-        self._load()
+        self._loaded = False
 
-    def _load(self):
-        csv_path = os.path.join(DATA_DIR, "migration_matrix.csv")
+    def load_from_db(self):
+        """Load migration matrix from PostgreSQL."""
+        from db.queries import get_all_migration_data
+        self._matrix = get_all_migration_data()
+        self._loaded = True
+
+    def load_from_csv(self):
+        """Fallback: Load from CSV (for training/offline use)."""
+        import csv
+        import os
+
+        data_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+        csv_path = os.path.join(data_dir, "migration_matrix.csv")
         if os.path.exists(csv_path):
             with open(csv_path, "r", encoding="utf-8") as f:
                 reader = csv.DictReader(f)
                 for row in reader:
                     key = f"{row['origin_country']}|{row['destination_country']}"
                     self._matrix[key] = float(row["diaspora_probability"])
+        self._loaded = True
 
     def get_diaspora_probability(self, origin_country: str, destination_country: str) -> float:
         """P(person from origin resides in destination). Returns 0.01 if unknown."""
+        if not self._loaded:
+            self.load_from_csv()
         key = f"{origin_country}|{destination_country}"
         return self._matrix.get(key, 0.01)
 

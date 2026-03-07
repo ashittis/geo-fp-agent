@@ -1,0 +1,379 @@
+"""
+Database Query Module
+
+Parameterised query functions for all tables in geo_screening_system.
+"""
+
+import uuid
+from datetime import datetime
+
+from .connection import get_cursor
+
+
+# ── Customers ──────────────────────────────────────────────────────
+
+def get_customer(customer_id: str) -> dict | None:
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT customer_id, name, dob, nationality, current_address, "
+            "previous_address, city, country, address_last_updated, risk_profile "
+            "FROM customers WHERE customer_id = %s",
+            (customer_id,),
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        return {
+            "customer_id": str(row[0]),
+            "name": row[1],
+            "dob": row[2],
+            "nationality": row[3],
+            "current_address": row[4],
+            "previous_address": row[5],
+            "city": row[6],
+            "country": row[7],
+            "address_last_updated": row[8],
+            "risk_profile": row[9],
+        }
+
+
+def update_customer_address(customer_id: str, new_address: str,
+                            new_city: str, new_country: str) -> dict | None:
+    """Update customer address, storing old address in previous_address.
+    Returns the customer record with both old and new address."""
+    customer = get_customer(customer_id)
+    if not customer:
+        return None
+
+    old_address = customer["current_address"]
+
+    with get_cursor() as cur:
+        cur.execute(
+            "UPDATE customers SET "
+            "previous_address = current_address, "
+            "current_address = %s, "
+            "city = %s, "
+            "country = %s, "
+            "address_last_updated = NOW() "
+            "WHERE customer_id = %s",
+            (new_address, new_city, new_country, customer_id),
+        )
+
+    updated = get_customer(customer_id)
+    if updated:
+        updated["old_address"] = old_address
+    return updated
+
+
+def get_all_customers(limit: int = 100, offset: int = 0) -> list[dict]:
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT customer_id, name, dob, nationality, current_address, "
+            "previous_address, city, country, address_last_updated, risk_profile "
+            "FROM customers ORDER BY name LIMIT %s OFFSET %s",
+            (limit, offset),
+        )
+        rows = cur.fetchall()
+        return [
+            {
+                "customer_id": str(r[0]), "name": r[1], "dob": r[2],
+                "nationality": r[3], "current_address": r[4],
+                "previous_address": r[5], "city": r[6], "country": r[7],
+                "address_last_updated": r[8], "risk_profile": r[9],
+            }
+            for r in rows
+        ]
+
+
+# ── Watchlist ──────────────────────────────────────────────────────
+
+def get_watchlist_entry(watchlist_id: str) -> dict | None:
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT watchlist_id, name, aliases, dob, city, country, "
+            "sanction_type, risk_level, ctrp_flag "
+            "FROM watchlist WHERE watchlist_id = %s",
+            (watchlist_id,),
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        return {
+            "watchlist_id": str(row[0]),
+            "name": row[1],
+            "aliases": row[2] or [],
+            "dob": row[3],
+            "city": row[4],
+            "country": row[5],
+            "sanction_type": row[6],
+            "risk_level": row[7],
+            "ctrp_flag": row[8],
+        }
+
+
+def find_watchlist_matches(name: str) -> list[dict]:
+    """Find watchlist entries matching a customer name (case-insensitive)."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT watchlist_id, name, aliases, dob, city, country, "
+            "sanction_type, risk_level, ctrp_flag "
+            "FROM watchlist "
+            "WHERE LOWER(name) = LOWER(%s) "
+            "   OR LOWER(%s) = ANY(SELECT LOWER(unnest(aliases)))",
+            (name, name),
+        )
+        rows = cur.fetchall()
+        return [
+            {
+                "watchlist_id": str(r[0]), "name": r[1], "aliases": r[2] or [],
+                "dob": r[3], "city": r[4], "country": r[5],
+                "sanction_type": r[6], "risk_level": r[7], "ctrp_flag": r[8],
+            }
+            for r in rows
+        ]
+
+
+# ── CTRP Locations ─────────────────────────────────────────────────
+
+def get_ctrp_cities() -> set[str]:
+    """Return set of CTRP-sanctioned city names (lowercase)."""
+    with get_cursor() as cur:
+        cur.execute("SELECT city FROM ctrp_locations")
+        return {row[0].lower() for row in cur.fetchall()}
+
+
+def is_ctrp_location(city: str) -> bool:
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT EXISTS(SELECT 1 FROM ctrp_locations WHERE LOWER(city) = LOWER(%s))",
+            (city,),
+        )
+        return cur.fetchone()[0]
+
+
+# ── City Coordinates ───────────────────────────────────────────────
+
+def get_city_coordinates(city: str, country: str) -> dict | None:
+    """Look up city coordinates by city+country."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT city, country, lat, lon, population, region "
+            "FROM city_coordinates "
+            "WHERE LOWER(city) = LOWER(%s) AND UPPER(country) = UPPER(%s)",
+            (city, country),
+        )
+        row = cur.fetchone()
+        if row:
+            return {
+                "city": row[0], "country": row[1],
+                "lat": row[2], "lon": row[3],
+                "population": row[4], "region": row[5],
+            }
+        # Fallback: city name only
+        cur.execute(
+            "SELECT city, country, lat, lon, population, region "
+            "FROM city_coordinates WHERE LOWER(city) = LOWER(%s) LIMIT 1",
+            (city,),
+        )
+        row = cur.fetchone()
+        if row:
+            return {
+                "city": row[0], "country": row[1],
+                "lat": row[2], "lon": row[3],
+                "population": row[4], "region": row[5],
+            }
+        return None
+
+
+def get_all_city_coordinates() -> list[dict]:
+    """Load all city coordinates for in-memory caching."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT city, country, lat, lon, population, region "
+            "FROM city_coordinates"
+        )
+        return [
+            {
+                "city": r[0], "country": r[1], "lat": r[2],
+                "lon": r[3], "population": r[4], "region": r[5],
+            }
+            for r in cur.fetchall()
+        ]
+
+
+# ── Migration Matrix ──────────────────────────────────────────────
+
+def get_diaspora_probability(origin: str, destination: str) -> float:
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT diaspora_probability FROM migration_matrix "
+            "WHERE origin_country = %s AND destination_country = %s",
+            (origin, destination),
+        )
+        row = cur.fetchone()
+        return row[0] if row else 0.01
+
+
+def get_all_migration_data() -> dict[str, float]:
+    """Load full migration matrix for in-memory caching."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT origin_country, destination_country, diaspora_probability "
+            "FROM migration_matrix"
+        )
+        return {
+            f"{r[0]}|{r[1]}": r[2] for r in cur.fetchall()
+        }
+
+
+# ── Alerts ─────────────────────────────────────────────────────────
+
+def create_alert(customer_id: str, watchlist_id: str = None,
+                 reason: str = "ADDRESS_CHANGE") -> str:
+    """Create a new alert. Returns alert_id."""
+    alert_id = str(uuid.uuid4())
+    with get_cursor() as cur:
+        cur.execute(
+            "INSERT INTO alerts (alert_id, customer_id, watchlist_id, alert_reason, status, created_at) "
+            "VALUES (%s, %s, %s, %s, 'NEW', NOW())",
+            (alert_id, customer_id, watchlist_id, reason),
+        )
+    return alert_id
+
+
+def get_new_alerts() -> list[dict]:
+    """Fetch all alerts with status = 'NEW'."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT alert_id, customer_id, watchlist_id, alert_reason, status, created_at "
+            "FROM alerts WHERE status = 'NEW' ORDER BY created_at"
+        )
+        return [
+            {
+                "alert_id": str(r[0]),
+                "customer_id": str(r[1]) if r[1] else None,
+                "watchlist_id": str(r[2]) if r[2] else None,
+                "alert_reason": r[3],
+                "status": r[4],
+                "created_at": r[5],
+            }
+            for r in cur.fetchall()
+        ]
+
+
+def update_alert_status(alert_id: str, status: str):
+    with get_cursor() as cur:
+        cur.execute(
+            "UPDATE alerts SET status = %s WHERE alert_id = %s",
+            (status, alert_id),
+        )
+
+
+# ── Historical Cases ──────────────────────────────────────────────
+
+def insert_historical_case(
+    alert_id: str,
+    customer_id: str,
+    watchlist_id: str,
+    customer_city: str,
+    customer_country: str,
+    watchlist_city: str,
+    watchlist_country: str,
+    feature_vector: list[float],
+    city_pair_key: str,
+    risk_score: float,
+    final_decision: str,
+    analyst_label: int = None,
+) -> str:
+    """Insert a processed case into historical_cases. Returns case_id."""
+    case_id = str(uuid.uuid4())
+    with get_cursor() as cur:
+        cur.execute(
+            "INSERT INTO historical_cases "
+            "(case_id, alert_id, customer_id, watchlist_id, "
+            " customer_city, customer_country, watchlist_city, watchlist_country, "
+            " distance_km, distance_norm, country_match, city_match, region_match, "
+            " diaspora_probability, ctrp_triggered, historical_fp_similarity, "
+            " address_similarity, city_pair_key, risk_score, final_decision, "
+            " analyst_label, created_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())",
+            (
+                case_id, alert_id, customer_id, watchlist_id,
+                customer_city, customer_country, watchlist_city, watchlist_country,
+                feature_vector[0],  # distance_km
+                feature_vector[1],  # distance_norm
+                int(feature_vector[2]),  # country_match
+                int(feature_vector[3]),  # city_match
+                int(feature_vector[4]),  # region_match
+                feature_vector[5],  # diaspora_probability
+                int(feature_vector[6]),  # ctrp_triggered
+                feature_vector[7],  # historical_fp_similarity
+                feature_vector[8],  # address_similarity
+                city_pair_key,
+                risk_score,
+                final_decision,
+                analyst_label,
+            ),
+        )
+    return case_id
+
+
+def get_historical_cases_for_memory(before_timestamp: datetime = None,
+                                     limit: int = 5000) -> list[dict]:
+    """Retrieve historical cases for the case memory module.
+    Enforces temporal isolation via before_timestamp."""
+    with get_cursor() as cur:
+        if before_timestamp:
+            cur.execute(
+                "SELECT distance_km, distance_norm, country_match, city_match, "
+                "region_match, diaspora_probability, ctrp_triggered, "
+                "historical_fp_similarity, address_similarity, "
+                "city_pair_key, analyst_label, created_at "
+                "FROM historical_cases "
+                "WHERE analyst_label IS NOT NULL AND created_at < %s "
+                "ORDER BY created_at DESC LIMIT %s",
+                (before_timestamp, limit),
+            )
+        else:
+            cur.execute(
+                "SELECT distance_km, distance_norm, country_match, city_match, "
+                "region_match, diaspora_probability, ctrp_triggered, "
+                "historical_fp_similarity, address_similarity, "
+                "city_pair_key, analyst_label, created_at "
+                "FROM historical_cases "
+                "WHERE analyst_label IS NOT NULL "
+                "ORDER BY created_at DESC LIMIT %s",
+                (limit,),
+            )
+        rows = cur.fetchall()
+        return [
+            {
+                "distance_km": r[0], "distance_norm": r[1],
+                "country_match": r[2], "city_match": r[3],
+                "region_match": r[4], "diaspora_probability": r[5],
+                "ctrp_triggered": r[6], "historical_fp_similarity": r[7],
+                "address_similarity": r[8], "city_pair_key": r[9],
+                "analyst_label": r[10], "created_at": r[11],
+            }
+            for r in rows
+        ]
+
+
+def get_historical_cases_by_city_pair(city_pair_key: str,
+                                       before_timestamp: datetime = None) -> list[dict]:
+    """Exact city-pair lookup for memory module."""
+    with get_cursor() as cur:
+        if before_timestamp:
+            cur.execute(
+                "SELECT analyst_label FROM historical_cases "
+                "WHERE city_pair_key = %s AND analyst_label IS NOT NULL "
+                "AND created_at < %s",
+                (city_pair_key, before_timestamp),
+            )
+        else:
+            cur.execute(
+                "SELECT analyst_label FROM historical_cases "
+                "WHERE city_pair_key = %s AND analyst_label IS NOT NULL",
+                (city_pair_key,),
+            )
+        return [{"analyst_label": r[0]} for r in cur.fetchall()]
