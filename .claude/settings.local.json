@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python training/generate_dataset.py)",
+      "Bash(python training/train_model.py)"
+    ]
+  }
+}

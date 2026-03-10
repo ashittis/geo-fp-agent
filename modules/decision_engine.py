@@ -34,6 +34,7 @@ FEATURE_NAMES_FOR_SHAP = [
     "distance_km", "distance_norm", "country_match", "city_match",
     "region_match", "diaspora_probability", "ctrp_triggered",
     "historical_fp_similarity", "address_similarity",
+    "border_proximity", "metro_cluster_match",
 ]
 
 
@@ -100,7 +101,7 @@ def _approximate_shap(feature_vector: list[float]) -> dict[str, float]:
     Generate approximate SHAP-like contributions when real SHAP is unavailable.
     Uses feature values and known directional relationships.
     """
-    if len(feature_vector) < 9:
+    if len(feature_vector) < 11:
         return {}
 
     dist_km = feature_vector[0]
@@ -111,6 +112,8 @@ def _approximate_shap(feature_vector: list[float]) -> dict[str, float]:
     ctrp = feature_vector[6]
     hist_fp = feature_vector[7]
     addr_sim = feature_vector[8]
+    border_prox = feature_vector[9]
+    metro_match = feature_vector[10]
 
     # Distance: large = toward FP (negative contribution to match prob)
     dist_contrib = -min(dist_km / 2000, 1.0) * 0.8
@@ -125,6 +128,8 @@ def _approximate_shap(feature_vector: list[float]) -> dict[str, float]:
         "ctrp_triggered": round(ctrp * 0.5, 4),
         "historical_fp_similarity": round(-(hist_fp - 0.5) * 1.0, 4),
         "address_similarity": round((addr_sim - 0.5) * 0.3, 4),
+        "border_proximity": round(border_prox * 0.6, 4),
+        "metro_cluster_match": round(metro_match * 0.7, 4),
     }
 
 

@@ -176,11 +176,13 @@ def generate_dataset(n_samples: int = 1200, seed: int = 42):
         ))
         alert_id += 1
 
-    # Scenario: Metro cluster match (Dubai/Sharjah, SF/Oakland)
+    # Scenario: Metro cluster and border-city true matches
     metro_pairs = [
         ("Dubai", "AE", "Sharjah", "AE"),
         ("San Francisco", "US", "Oakland", "US"),
         ("Delhi", "IN", "Delhi", "IN"),
+        ("Strasbourg", "FR", "Kehl", "DE"),       # border city — 4.7 km apart
+        ("Strasbourg", "FR", "Kehl", "DE"),       # extra weight for border cases
     ]
     for _ in range(n_true // 6):
         pair = random.choice(metro_pairs)
@@ -196,12 +198,15 @@ def generate_dataset(n_samples: int = 1200, seed: int = 42):
         alert_id += 1
 
     # Scenario: Diaspora corridor true matches
+    # NOTE: Only same-country or very short-distance diaspora pairs qualify as true matches.
+    # Cross-continent pairs (Berlin-Damascus, Stockholm-Mogadishu) are NOT true matches
+    # even with high diaspora probability — those are FPs with plausible migration.
     diaspora_pairs = [
-        ("Berlin", "DE", "Damascus", "SY"),
-        ("London", "GB", "Karachi", "PK"),
-        ("Istanbul", "TR", "Aleppo", "SY"),
-        ("Toronto", "CA", "Lahore", "PK"),
-        ("Stockholm", "SE", "Mogadishu", "SO"),
+        ("London", "GB", "Birmingham", "GB"),
+        ("Istanbul", "TR", "Ankara", "TR"),
+        ("Toronto", "CA", "Vancouver", "CA"),
+        ("Sao Paulo", "BR", "Rio de Janeiro", "BR"),
+        ("Mumbai", "IN", "Delhi", "IN"),
     ]
     for _ in range(max(0, n_true - len(records))):
         pair = random.choice(diaspora_pairs)
@@ -353,6 +358,7 @@ def _make_record(
             "country_match": 0, "city_match": 0, "region_match": 0,
             "diaspora_probability": 0.01, "ctrp_triggered": 0,
             "historical_fp_similarity": 0.5, "address_similarity": 0.05,
+            "border_proximity": 0, "metro_cluster_match": 0,
             "city_pair_key": f"{min(cust_city, watch_city)}|{max(cust_city, watch_city)}",
             "label": label,
         }
@@ -405,6 +411,8 @@ def _make_record(
         "ctrp_triggered": signals.ctrp_triggered,
         "historical_fp_similarity": round(hist_fp, 4),
         "address_similarity": round(addr_sim, 4),
+        "border_proximity": signals.border_proximity,
+        "metro_cluster_match": signals.metro_cluster_match,
         "city_pair_key": city_pair_key,
         "label": label,
     }

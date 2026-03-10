@@ -16,7 +16,9 @@ def get_customer(customer_id: str) -> dict | None:
     with get_cursor() as cur:
         cur.execute(
             "SELECT customer_id, name, dob, nationality, current_address, "
-            "previous_address, city, country, address_last_updated, risk_profile "
+            "previous_address, city, country, address_last_updated, risk_profile, "
+            "yob, previous_city, previous_country, "
+            "address_change_detected_at, address_change_processed "
             "FROM customers WHERE customer_id = %s",
             (customer_id,),
         )
@@ -34,6 +36,11 @@ def get_customer(customer_id: str) -> dict | None:
             "country": row[7],
             "address_last_updated": row[8],
             "risk_profile": row[9],
+            "yob": row[10],
+            "previous_city": row[11],
+            "previous_country": row[12],
+            "address_change_detected_at": row[13],
+            "address_change_processed": row[14],
         }
 
 
@@ -51,10 +58,14 @@ def update_customer_address(customer_id: str, new_address: str,
         cur.execute(
             "UPDATE customers SET "
             "previous_address = current_address, "
+            "previous_city = city, "
+            "previous_country = country, "
             "current_address = %s, "
             "city = %s, "
             "country = %s, "
-            "address_last_updated = NOW() "
+            "address_last_updated = NOW(), "
+            "address_change_detected_at = NOW(), "
+            "address_change_processed = FALSE "
             "WHERE customer_id = %s",
             (new_address, new_city, new_country, customer_id),
         )
@@ -69,7 +80,8 @@ def get_all_customers(limit: int = 100, offset: int = 0) -> list[dict]:
     with get_cursor() as cur:
         cur.execute(
             "SELECT customer_id, name, dob, nationality, current_address, "
-            "previous_address, city, country, address_last_updated, risk_profile "
+            "previous_address, city, country, address_last_updated, risk_profile, "
+            "yob, previous_city, previous_country "
             "FROM customers ORDER BY name LIMIT %s OFFSET %s",
             (limit, offset),
         )
@@ -80,6 +92,7 @@ def get_all_customers(limit: int = 100, offset: int = 0) -> list[dict]:
                 "nationality": r[3], "current_address": r[4],
                 "previous_address": r[5], "city": r[6], "country": r[7],
                 "address_last_updated": r[8], "risk_profile": r[9],
+                "yob": r[10], "previous_city": r[11], "previous_country": r[12],
             }
             for r in rows
         ]
@@ -91,7 +104,7 @@ def get_watchlist_entry(watchlist_id: str) -> dict | None:
     with get_cursor() as cur:
         cur.execute(
             "SELECT watchlist_id, name, aliases, dob, city, country, "
-            "sanction_type, risk_level, ctrp_flag "
+            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source "
             "FROM watchlist WHERE watchlist_id = %s",
             (watchlist_id,),
         )
@@ -108,6 +121,9 @@ def get_watchlist_entry(watchlist_id: str) -> dict | None:
             "sanction_type": row[6],
             "risk_level": row[7],
             "ctrp_flag": row[8],
+            "yob": row[9],
+            "entity_type": row[10],
+            "list_source": row[11],
         }
 
 
@@ -116,7 +132,7 @@ def find_watchlist_matches(name: str) -> list[dict]:
     with get_cursor() as cur:
         cur.execute(
             "SELECT watchlist_id, name, aliases, dob, city, country, "
-            "sanction_type, risk_level, ctrp_flag "
+            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source "
             "FROM watchlist "
             "WHERE LOWER(name) = LOWER(%s) "
             "   OR LOWER(%s) = ANY(SELECT LOWER(unnest(aliases)))",
@@ -128,6 +144,7 @@ def find_watchlist_matches(name: str) -> list[dict]:
                 "watchlist_id": str(r[0]), "name": r[1], "aliases": r[2] or [],
                 "dob": r[3], "city": r[4], "country": r[5],
                 "sanction_type": r[6], "risk_level": r[7], "ctrp_flag": r[8],
+                "yob": r[9], "entity_type": r[10], "list_source": r[11],
             }
             for r in rows
         ]
@@ -229,14 +246,21 @@ def get_all_migration_data() -> dict[str, float]:
 # ── Alerts ─────────────────────────────────────────────────────────
 
 def create_alert(customer_id: str, watchlist_id: str = None,
-                 reason: str = "ADDRESS_CHANGE") -> str:
-    """Create a new alert. Returns alert_id."""
+                 reason: str = "ADDRESS_CHANGE",
+                 rule_family: str = None, rule_code: str = None,
+                 match_fields: dict = None, match_score: float = None) -> str:
+    """Create a new alert with optional OWS rule metadata. Returns alert_id."""
     alert_id = str(uuid.uuid4())
+    import json
+    match_fields_json = json.dumps(match_fields) if match_fields else None
     with get_cursor() as cur:
         cur.execute(
-            "INSERT INTO alerts (alert_id, customer_id, watchlist_id, alert_reason, status, created_at) "
-            "VALUES (%s, %s, %s, %s, 'NEW', NOW())",
-            (alert_id, customer_id, watchlist_id, reason),
+            "INSERT INTO alerts "
+            "(alert_id, customer_id, watchlist_id, alert_reason, "
+            " rule_family, rule_code, match_fields, match_score, status, created_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'NEW', NOW())",
+            (alert_id, customer_id, watchlist_id, reason,
+             rule_family, rule_code, match_fields_json, match_score),
         )
     return alert_id
 
@@ -245,7 +269,8 @@ def get_new_alerts() -> list[dict]:
     """Fetch all alerts with status = 'NEW'."""
     with get_cursor() as cur:
         cur.execute(
-            "SELECT alert_id, customer_id, watchlist_id, alert_reason, status, created_at "
+            "SELECT alert_id, customer_id, watchlist_id, alert_reason, status, created_at, "
+            "rule_family, rule_code, match_score "
             "FROM alerts WHERE status = 'NEW' ORDER BY created_at"
         )
         return [
@@ -256,6 +281,9 @@ def get_new_alerts() -> list[dict]:
                 "alert_reason": r[3],
                 "status": r[4],
                 "created_at": r[5],
+                "rule_family": r[6],
+                "rule_code": r[7],
+                "match_score": r[8],
             }
             for r in cur.fetchall()
         ]
@@ -295,8 +323,8 @@ def insert_historical_case(
             " distance_km, distance_norm, country_match, city_match, region_match, "
             " diaspora_probability, ctrp_triggered, historical_fp_similarity, "
             " address_similarity, city_pair_key, risk_score, final_decision, "
-            " analyst_label, created_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())",
+            " analyst_label, border_proximity, metro_cluster_match, created_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())",
             (
                 case_id, alert_id, customer_id, watchlist_id,
                 customer_city, customer_country, watchlist_city, watchlist_country,
@@ -313,6 +341,8 @@ def insert_historical_case(
                 risk_score,
                 final_decision,
                 analyst_label,
+                int(feature_vector[9]) if len(feature_vector) > 9 else 0,  # border_proximity
+                int(feature_vector[10]) if len(feature_vector) > 10 else 0,  # metro_cluster_match
             ),
         )
     return case_id
@@ -328,7 +358,8 @@ def get_historical_cases_for_memory(before_timestamp: datetime = None,
                 "SELECT distance_km, distance_norm, country_match, city_match, "
                 "region_match, diaspora_probability, ctrp_triggered, "
                 "historical_fp_similarity, address_similarity, "
-                "city_pair_key, analyst_label, created_at "
+                "city_pair_key, analyst_label, created_at, "
+                "COALESCE(border_proximity, 0), COALESCE(metro_cluster_match, 0) "
                 "FROM historical_cases "
                 "WHERE analyst_label IS NOT NULL AND created_at < %s "
                 "ORDER BY created_at DESC LIMIT %s",
@@ -339,7 +370,8 @@ def get_historical_cases_for_memory(before_timestamp: datetime = None,
                 "SELECT distance_km, distance_norm, country_match, city_match, "
                 "region_match, diaspora_probability, ctrp_triggered, "
                 "historical_fp_similarity, address_similarity, "
-                "city_pair_key, analyst_label, created_at "
+                "city_pair_key, analyst_label, created_at, "
+                "COALESCE(border_proximity, 0), COALESCE(metro_cluster_match, 0) "
                 "FROM historical_cases "
                 "WHERE analyst_label IS NOT NULL "
                 "ORDER BY created_at DESC LIMIT %s",
@@ -354,6 +386,7 @@ def get_historical_cases_for_memory(before_timestamp: datetime = None,
                 "ctrp_triggered": r[6], "historical_fp_similarity": r[7],
                 "address_similarity": r[8], "city_pair_key": r[9],
                 "analyst_label": r[10], "created_at": r[11],
+                "border_proximity": r[12], "metro_cluster_match": r[13],
             }
             for r in rows
         ]
@@ -377,3 +410,140 @@ def get_historical_cases_by_city_pair(city_pair_key: str,
                 (city_pair_key,),
             )
         return [{"analyst_label": r[0]} for r in cur.fetchall()]
+
+
+# ── Address Change Polling ───────────────────────────────────────
+
+def poll_address_changes(limit: int = 50) -> list[dict]:
+    """Fetch customers with unprocessed address changes."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT customer_id, name, dob, nationality, current_address, "
+            "previous_address, city, country, address_last_updated, risk_profile, "
+            "yob, previous_city, previous_country, address_change_detected_at "
+            "FROM customers "
+            "WHERE address_change_processed = FALSE "
+            "  AND address_change_detected_at IS NOT NULL "
+            "ORDER BY address_change_detected_at ASC "
+            "LIMIT %s",
+            (limit,),
+        )
+        rows = cur.fetchall()
+        return [
+            {
+                "customer_id": str(r[0]), "name": r[1], "dob": r[2],
+                "nationality": r[3], "current_address": r[4],
+                "previous_address": r[5], "city": r[6], "country": r[7],
+                "address_last_updated": r[8], "risk_profile": r[9],
+                "yob": r[10], "previous_city": r[11], "previous_country": r[12],
+                "address_change_detected_at": r[13],
+            }
+            for r in rows
+        ]
+
+
+def mark_address_change_processed(customer_id: str):
+    """Mark a customer's address change as processed."""
+    with get_cursor() as cur:
+        cur.execute(
+            "UPDATE customers SET address_change_processed = TRUE "
+            "WHERE customer_id = %s",
+            (customer_id,),
+        )
+
+
+# ── Country Risk ─────────────────────────────────────────────────
+
+def get_high_risk_countries() -> list[dict]:
+    """Return all high-risk country entries."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT country_code, risk_level, risk_category, list_source "
+            "FROM country_risk WHERE risk_level = 'HIGH'"
+        )
+        return [
+            {
+                "country_code": r[0], "risk_level": r[1],
+                "risk_category": r[2], "list_source": r[3],
+            }
+            for r in cur.fetchall()
+        ]
+
+
+def is_high_risk_country(country_code: str) -> bool:
+    """Check if a country code is classified as high-risk."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT EXISTS(SELECT 1 FROM country_risk "
+            "WHERE country_code = %s AND risk_level = 'HIGH')",
+            (country_code,),
+        )
+        return cur.fetchone()[0]
+
+
+# ── Watchlist Bulk Queries (for OWS Engine) ──────────────────────
+
+def get_watchlist_by_country(country: str) -> list[dict]:
+    """Get watchlist entries for a specific country."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT watchlist_id, name, aliases, dob, city, country, "
+            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source "
+            "FROM watchlist WHERE UPPER(country) = UPPER(%s)",
+            (country,),
+        )
+        return [
+            {
+                "watchlist_id": str(r[0]), "name": r[1], "aliases": r[2] or [],
+                "dob": r[3], "city": r[4], "country": r[5],
+                "sanction_type": r[6], "risk_level": r[7], "ctrp_flag": r[8],
+                "yob": r[9], "entity_type": r[10], "list_source": r[11],
+            }
+            for r in cur.fetchall()
+        ]
+
+
+def get_watchlist_by_name_fuzzy(name: str) -> list[dict]:
+    """Get watchlist entries with names similar to the given name (ILIKE pre-filter)."""
+    parts = name.strip().split()
+    if not parts:
+        return []
+    # Use the longest name part for ILIKE matching
+    search_term = max(parts, key=len)
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT watchlist_id, name, aliases, dob, city, country, "
+            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source "
+            "FROM watchlist "
+            "WHERE name ILIKE %s "
+            "   OR EXISTS (SELECT 1 FROM unnest(aliases) a WHERE a ILIKE %s)",
+            (f"%{search_term}%", f"%{search_term}%"),
+        )
+        return [
+            {
+                "watchlist_id": str(r[0]), "name": r[1], "aliases": r[2] or [],
+                "dob": r[3], "city": r[4], "country": r[5],
+                "sanction_type": r[6], "risk_level": r[7], "ctrp_flag": r[8],
+                "yob": r[9], "entity_type": r[10], "list_source": r[11],
+            }
+            for r in cur.fetchall()
+        ]
+
+
+def get_all_watchlist_entries() -> list[dict]:
+    """Load all watchlist entries (for OWS engine initialization)."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT watchlist_id, name, aliases, dob, city, country, "
+            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source "
+            "FROM watchlist"
+        )
+        return [
+            {
+                "watchlist_id": str(r[0]), "name": r[1], "aliases": r[2] or [],
+                "dob": r[3], "city": r[4], "country": r[5],
+                "sanction_type": r[6], "risk_level": r[7], "ctrp_flag": r[8],
+                "yob": r[9], "entity_type": r[10], "list_source": r[11],
+            }
+            for r in cur.fetchall()
+        ]

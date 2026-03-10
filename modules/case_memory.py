@@ -61,6 +61,8 @@ class CaseMemory:
                 float(row["ctrp_triggered"]),
                 float(row.get("historical_fp_similarity", 0.5)),
                 float(row["address_similarity"]),
+                float(row.get("border_proximity", 0)),
+                float(row.get("metro_cluster_match", 0)),
             ])
             self._vectors.append(vec)
             self._labels.append(int(row["analyst_label"]))
@@ -88,6 +90,8 @@ class CaseMemory:
                     float(row["ctrp_triggered"]),
                     float(row.get("historical_fp_similarity", 0.5)),
                     float(row["address_similarity"]),
+                    float(row.get("border_proximity", 0)),
+                    float(row.get("metro_cluster_match", 0)),
                 ])
                 self._vectors.append(vec)
                 self._labels.append(int(row["label"]))

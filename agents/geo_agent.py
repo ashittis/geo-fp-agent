@@ -44,6 +44,10 @@ class OWSAlert:
     # Phase 1 fields
     customer_id: str = ""
     watchlist_id: str = ""
+    # Phase 2 fields — OWS rule metadata
+    rule_family: str = ""
+    rule_code: str = ""
+    match_score: float = 0.0
 
 
 @dataclass
@@ -217,7 +221,8 @@ class GeoAgent:
             print(f"    country_match={ctx.signals.country_match}, "
                   f"city_match={ctx.signals.city_match}, "
                   f"ctrp_triggered={ctx.signals.ctrp_triggered}, "
-                  f"suppression={ctx.signals.suppression_flag}")
+                  f"border_proximity={ctx.signals.border_proximity}, "
+                  f"metro_cluster={ctx.signals.metro_cluster_match}")
 
         # N-06: Feature Builder
         t0 = time.perf_counter()
@@ -311,7 +316,8 @@ class GeoAgent:
             importances = self.model.feature_importances_
             shap_approx = []
             for i, (imp, val) in enumerate(zip(importances, ctx.feature_vector)):
-                if FEATURE_NAMES[i] in ("country_match", "city_match", "region_match", "ctrp_triggered"):
+                if FEATURE_NAMES[i] in ("country_match", "city_match", "region_match",
+                                         "ctrp_triggered", "border_proximity", "metro_cluster_match"):
                     shap_approx.append(imp * (val - 0.5) * 2)
                 elif FEATURE_NAMES[i] in ("distance_km", "distance_norm"):
                     shap_approx.append(-imp * min(val / 5000, 1.0))
@@ -332,6 +338,10 @@ class GeoAgent:
             score -= 0.2
         if ctx.signals.city_match:
             score += 0.15
+        if ctx.signals.border_proximity:
+            score += 0.15
+        if ctx.signals.metro_cluster_match:
+            score += 0.15
         if ctx.distance and ctx.distance.distance_km > 1000:
             score -= 0.2
         if ctx.signals.ctrp_triggered:
@@ -345,7 +355,7 @@ class GeoAgent:
         return make_decision(
             alert_id=alert.alert_id,
             geo_match_probability=0.5,
-            feature_vector=[0] * 9,
+            feature_vector=[0] * 11,
             customer_city=alert.customer_city,
             customer_country=alert.customer_country,
             watchlist_city=alert.watchlist_city,

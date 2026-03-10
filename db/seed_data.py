@@ -107,6 +107,31 @@ COUNTRY_NAMES = {
 
 SANCTION_TYPES = ["SANCTIONS", "PEP", "ADVERSE_MEDIA", "TERRORIST", "NARCOTICS"]
 RISK_PROFILES = ["LOW", "STANDARD", "MEDIUM", "HIGH"]
+LIST_SOURCES = ["OFAC_SDN", "EU_SANCTIONS", "UN_CONSOLIDATED", "UK_HMT", "INTERPOL"]
+ENTITY_NAMES = [
+    "Al-Rashid Trading Co.", "Tehran Import Export Ltd", "Damascus Steel Corp",
+    "Pyongyang Finance Group", "Kabul Mining Associates", "Havana Shipping LLC",
+    "Minsk Industrial Holdings", "Caracas Oil Services", "Mogadishu Trade Network",
+    "Khartoum Resources Ltd", "Tripoli Maritime Co.", "Sanaa Agricultural Group",
+]
+
+HIGH_RISK_COUNTRIES = [
+    ("AF", "HIGH", "SANCTIONS", "OFAC_SDN"),
+    ("IR", "HIGH", "SANCTIONS", "OFAC_SDN"),
+    ("KP", "HIGH", "SANCTIONS", "UN_CONSOLIDATED"),
+    ("SY", "HIGH", "SANCTIONS", "EU_SANCTIONS"),
+    ("IQ", "HIGH", "TERRORISM", "UN_CONSOLIDATED"),
+    ("YE", "HIGH", "TERRORISM", "UN_CONSOLIDATED"),
+    ("SO", "HIGH", "TERRORISM", "OFAC_SDN"),
+    ("LY", "HIGH", "SANCTIONS", "EU_SANCTIONS"),
+    ("SD", "HIGH", "SANCTIONS", "OFAC_SDN"),
+    ("CU", "HIGH", "SANCTIONS", "OFAC_SDN"),
+    ("VE", "HIGH", "SANCTIONS", "OFAC_SDN"),
+    ("MM", "HIGH", "SANCTIONS", "UK_HMT"),
+    ("BY", "HIGH", "SANCTIONS", "EU_SANCTIONS"),
+    ("RU", "HIGH", "SANCTIONS", "EU_SANCTIONS"),
+    ("LB", "HIGH", "TERRORISM", "UN_CONSOLIDATED"),
+]
 
 
 def seed_city_coordinates():
@@ -214,8 +239,16 @@ def seed_watchlist(n: int = 1500):
         for i in range(n):
             city_data = random.choice(cities)
             region = city_data["region"]
-            name_pool = REGION_NAMES.get(region, ALL_NAMES)
-            name = random.choice(name_pool)
+
+            # 10% of entries are entities, 90% individuals
+            is_entity = random.random() < 0.10
+            if is_entity:
+                name = random.choice(ENTITY_NAMES)
+                entity_type = "ENTITY"
+            else:
+                name_pool = REGION_NAMES.get(region, ALL_NAMES)
+                name = random.choice(name_pool)
+                entity_type = "INDIVIDUAL"
 
             # Generate 0-2 aliases
             aliases = []
@@ -226,25 +259,34 @@ def seed_watchlist(n: int = 1500):
                 if random.random() < 0.3 and len(parts) >= 2:
                     aliases.append(parts[-1] + ", " + parts[0])
 
-            dob = date(
+            dob_val = date(
                 random.randint(1950, 2000),
                 random.randint(1, 12),
                 random.randint(1, 28),
             )
+            yob_val = dob_val.year
+
+            # Some watchlist entries have no DOB (10%)
+            if random.random() < 0.10:
+                dob_val = None
+                yob_val = None
 
             country = city_data["country"]
             ctrp_flag = country in ctrp_countries
 
             cur.execute(
                 "INSERT INTO watchlist "
-                "(watchlist_id, name, aliases, dob, city, country, "
-                " sanction_type, risk_level, ctrp_flag) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "(watchlist_id, name, aliases, dob, yob, entity_type, list_source, "
+                " city, country, sanction_type, risk_level, ctrp_flag) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (
                     str(uuid.uuid4()),
                     name,
                     aliases,
-                    dob,
+                    dob_val,
+                    yob_val,
+                    entity_type,
+                    random.choice(LIST_SOURCES),
                     city_data["city"],
                     country,
                     random.choice(SANCTION_TYPES),
@@ -301,13 +343,14 @@ def seed_customers(n: int = 5000):
 
             cur.execute(
                 "INSERT INTO customers "
-                "(customer_id, name, dob, nationality, current_address, "
+                "(customer_id, name, dob, yob, nationality, current_address, "
                 " previous_address, city, country, address_last_updated, risk_profile) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (
                     str(uuid.uuid4()),
                     name,
                     dob,
+                    dob.year,
                     country,
                     address,
                     prev_address,
@@ -390,32 +433,59 @@ def seed_historical_cases():
     return count
 
 
+def seed_country_risk():
+    """Seed the country_risk table with high-risk countries."""
+    count = 0
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM country_risk")
+        for code, level, category, source in HIGH_RISK_COUNTRIES:
+            cur.execute(
+                "INSERT INTO country_risk (country_code, risk_level, risk_category, list_source) "
+                "VALUES (%s, %s, %s, %s)",
+                (code, level, category, source),
+            )
+            count += 1
+        cur.close()
+    print(f"  country_risk: {count} rows")
+    return count
+
+
 def seed_all():
     """Run all seed functions in order."""
     print("=" * 60)
     print("  GEO SCREENING SYSTEM -- Database Seeding")
     print("=" * 60)
 
-    print("\n[1/7] Initializing schema...")
+    print("\n[1/8] Initializing schema...")
     init_schema()
-    print("  Schema created.")
+    # Clear dependent tables first to avoid FK constraint violations
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM historical_cases")
+        cur.execute("DELETE FROM alerts")
+        conn.commit()
+    print("  Schema created. Existing alerts/cases cleared.")
 
-    print("\n[2/7] Seeding city coordinates...")
+    print("\n[2/8] Seeding city coordinates...")
     seed_city_coordinates()
 
-    print("\n[3/7] Seeding CTRP locations...")
+    print("\n[3/8] Seeding CTRP locations...")
     seed_ctrp_locations()
 
-    print("\n[4/7] Seeding migration matrix...")
+    print("\n[4/8] Seeding migration matrix...")
     seed_migration_matrix()
 
-    print("\n[5/7] Seeding watchlist entries...")
+    print("\n[5/8] Seeding country risk data...")
+    seed_country_risk()
+
+    print("\n[6/8] Seeding watchlist entries...")
     seed_watchlist(n=1500)
 
-    print("\n[6/7] Seeding customer records...")
+    print("\n[7/8] Seeding customer records...")
     seed_customers(n=5000)
 
-    print("\n[7/7] Seeding historical cases...")
+    print("\n[8/8] Seeding historical cases...")
     seed_historical_cases()
 
     print("\n" + "=" * 60)

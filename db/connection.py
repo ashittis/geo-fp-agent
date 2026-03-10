@@ -9,7 +9,10 @@ import os
 import psycopg2
 from psycopg2 import pool
 from contextlib import contextmanager
+from dotenv import load_dotenv
 
+# Load environment variables from the .env file
+load_dotenv()
 
 # Default connection parameters — override via environment variables
 DB_CONFIG = {
@@ -66,10 +69,47 @@ def get_cursor():
 
 
 def init_schema():
-    """Run schema.sql to create all tables and indexes."""
+    """Run schema.sql to create all tables and indexes.
+
+    Handles migration of new columns on existing databases by running
+    ALTER TABLE statements with savepoints before the full schema SQL.
+    """
     schema_path = os.path.join(os.path.dirname(__file__), "schema.sql")
     with open(schema_path, "r", encoding="utf-8") as f:
         sql = f.read()
+
+    # Step 1: Migrate new columns on existing tables (using savepoints
+    # so individual failures don't abort the transaction)
+    _migrate_columns = [
+        ("historical_cases", "border_proximity INTEGER DEFAULT 0"),
+        ("historical_cases", "metro_cluster_match INTEGER DEFAULT 0"),
+        ("customers", "yob INTEGER"),
+        ("customers", "previous_city TEXT"),
+        ("customers", "previous_country TEXT"),
+        ("customers", "address_change_detected_at TIMESTAMP"),
+        ("customers", "address_change_processed BOOLEAN DEFAULT FALSE"),
+        ("watchlist", "yob INTEGER"),
+        ("watchlist", "entity_type VARCHAR(20) DEFAULT 'INDIVIDUAL'"),
+        ("watchlist", "list_source VARCHAR(50)"),
+        ("alerts", "rule_family VARCHAR(20)"),
+        ("alerts", "rule_code VARCHAR(20)"),
+        ("alerts", "match_fields JSONB"),
+        ("alerts", "match_score FLOAT"),
+    ]
+
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        for table, col in _migrate_columns:
+            col_name = col.split()[0]
+            try:
+                cursor.execute(f"SAVEPOINT sp_{table}_{col_name}")
+                cursor.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
+                cursor.execute(f"RELEASE SAVEPOINT sp_{table}_{col_name}")
+            except Exception:
+                cursor.execute(f"ROLLBACK TO SAVEPOINT sp_{table}_{col_name}")
+        cursor.close()
+
+    # Step 2: Run full schema SQL (CREATE TABLE IF NOT EXISTS, indexes, etc.)
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(sql)

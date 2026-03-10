@@ -1,7 +1,7 @@
 """
 Geo Feature Builder (N-06)
 
-Assembles the 9-dimensional float feature vector from pipeline outputs,
+Assembles the 11-dimensional float feature vector from pipeline outputs,
 diaspora lookup, and address similarity computation.
 
 Phase 1: Migration data loaded from PostgreSQL.
@@ -24,6 +24,8 @@ FEATURE_NAMES = [
     "ctrp_triggered",
     "historical_fp_similarity",
     "address_similarity",
+    "border_proximity",
+    "metro_cluster_match",
 ]
 
 
@@ -124,7 +126,7 @@ def build_feature_vector(
     address_similarity: float,
 ) -> list[float]:
     """
-    Assemble the 9-dimensional feature vector.
+    Assemble the 11-dimensional feature vector.
 
     Order matches FEATURE_NAMES constant.
     """
@@ -138,4 +140,6 @@ def build_feature_vector(
         float(signals.ctrp_triggered),
         hist_fp_similarity,
         address_similarity,
+        float(signals.border_proximity),
+        float(signals.metro_cluster_match),
     ]

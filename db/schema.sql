@@ -8,12 +8,17 @@ CREATE TABLE IF NOT EXISTS customers (
     customer_id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     name TEXT NOT NULL,
     dob DATE,
-    nationality TEXT,
+    yob INTEGER,
+    nationality VARCHAR(5),
     current_address TEXT,
     previous_address TEXT,
+    previous_city TEXT,
+    previous_country TEXT,
     city TEXT,
     country TEXT,
     address_last_updated TIMESTAMP DEFAULT NOW(),
+    address_change_detected_at TIMESTAMP,
+    address_change_processed BOOLEAN DEFAULT FALSE,
     risk_profile TEXT DEFAULT 'STANDARD'
 );
 
@@ -23,6 +28,9 @@ CREATE TABLE IF NOT EXISTS watchlist (
     name TEXT NOT NULL,
     aliases TEXT[] DEFAULT '{}',
     dob DATE,
+    yob INTEGER,
+    entity_type VARCHAR(20) DEFAULT 'INDIVIDUAL',
+    list_source VARCHAR(50),
     city TEXT,
     country TEXT,
     sanction_type TEXT,
@@ -44,6 +52,10 @@ CREATE TABLE IF NOT EXISTS alerts (
     customer_id UUID REFERENCES customers(customer_id),
     watchlist_id UUID REFERENCES watchlist(watchlist_id),
     alert_reason TEXT NOT NULL,
+    rule_family VARCHAR(20),
+    rule_code VARCHAR(20),
+    match_fields JSONB,
+    match_score FLOAT,
     status TEXT NOT NULL DEFAULT 'NEW',
     created_at TIMESTAMP DEFAULT NOW()
 );
@@ -72,6 +84,8 @@ CREATE TABLE IF NOT EXISTS historical_cases (
     final_decision TEXT,
     analyst_label INTEGER,
     analyst_feedback TEXT,
+    border_proximity INTEGER DEFAULT 0,
+    metro_cluster_match INTEGER DEFAULT 0,
     created_at TIMESTAMP DEFAULT NOW()
 );
 
@@ -94,6 +108,14 @@ CREATE TABLE IF NOT EXISTS migration_matrix (
     diaspora_probability FLOAT NOT NULL
 );
 
+-- 8. Country risk — high-risk country classifications
+CREATE TABLE IF NOT EXISTS country_risk (
+    country_code VARCHAR(5) PRIMARY KEY,
+    risk_level VARCHAR(10) NOT NULL,
+    risk_category VARCHAR(30) NOT NULL,
+    list_source VARCHAR(50)
+);
+
 -- Indexes for query performance
 CREATE INDEX IF NOT EXISTS idx_alerts_status ON alerts(status);
 CREATE INDEX IF NOT EXISTS idx_alerts_customer ON alerts(customer_id);
@@ -104,3 +126,7 @@ CREATE INDEX IF NOT EXISTS idx_migration_lookup ON migration_matrix(origin_count
 CREATE INDEX IF NOT EXISTS idx_ctrp_city ON ctrp_locations(city);
 CREATE INDEX IF NOT EXISTS idx_watchlist_name ON watchlist(name);
 CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name);
+CREATE INDEX IF NOT EXISTS idx_customers_address_change ON customers(address_change_processed, address_change_detected_at);
+CREATE INDEX IF NOT EXISTS idx_alerts_rule_code ON alerts(rule_code);
+CREATE INDEX IF NOT EXISTS idx_watchlist_country ON watchlist(country);
+CREATE INDEX IF NOT EXISTS idx_watchlist_city ON watchlist(city);
