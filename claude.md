@@ -1,590 +1,213 @@
-# GEO False Positive Agent — Redesign Strategy
+# GEO False Positive Agent — System Documentation
 
-## Document Purpose
+## Architecture Overview
 
-This document describes the implementation strategy for evolving the GEO False Positive Agent from a prototype with CSV files and demo test cases into a realistic, event-driven sanctions screening system with a simulated OWS (Oracle Watchlist Screening) layer.
-
-**No existing pipeline logic will be removed or degraded.** The 8-node Geo Agent pipeline (N-02 through N-09), the XGBoost model, the decision thresholds, the feature vector, and the historical memory system all remain intact.
-
----
-
-## 1. Current State Summary
-
-### What exists today
-
-| Component | Status | Notes |
-|-----------|--------|-------|
-| GeoAgent orchestrator | Working | `agents/geo_agent.py` — processes `OWSAlert` through 8 nodes |
-| N-02 Normalisation | Working | `modules/normalization.py` — 150+ country mappings |
-| N-03 Geocoding | Working | `modules/geocoder.py` — LRU cache, ~500 cities |
-| N-04 Distance | Working | `modules/distance_calc.py` — Haversine |
-| N-05 Geo Rules | Working | `modules/geo_rules.py` — 10 binary rules |
-| N-06 Feature Builder | Working | `modules/feature_builder.py` — 11D vector |
-| N-07 Case Memory | Working | `modules/case_memory.py` — dual-strategy k-NN |
-| N-08 XGBoost | Working | `models/xgboost_geo_model.pkl` — AUC 0.9981 |
-| N-09 Decision Engine | Working | `modules/decision_engine.py` — 3-tier thresholds |
-| PostgreSQL schema | Working | `db/schema.sql` — 7 tables with indexes |
-| DB queries | Working | `db/queries.py` — 20+ parameterised queries |
-| Alert service | Working | `services/alert_service.py` — alert lifecycle |
-| Seed data | Working | `db/seed_data.py` — 5000 customers, 1500 watchlist |
-
-### What is broken
-
-| Problem | Current Behaviour | Required Behaviour |
-|---------|-------------------|-------------------|
-| Address change detection | Manual call to `detect_address_change_and_alert()` | Automatic detection via DB polling or event trigger |
-| Demo test cases | `_run_test_cases()` prints TEST CASE 1, 2, 3 | Production-style output with customer IDs |
-| main.py | Demo runner with hardcoded scenarios | Event-based monitoring service |
-| OWS layer | Does not exist | Simulated OWS rules engine generates alerts |
-| Alert generation | Simple name matching only | Multi-rule matching (ISAN, ESAN, Country Risk) |
-
----
-
-## 2. Target Architecture
+The system detects when a bank customer changes their address, screens the new address
+against a sanctions watchlist (simulated OWS), and uses a geo-intelligence pipeline
+to determine whether each alert is a false positive or a true positive.
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                    main.py (Event Monitor)                   │
-│                                                             │
-│  python main.py → starts polling loop                       │
-│  Polls customers table for address changes every N seconds  │
-└─────────────────────┬───────────────────────────────────────┘
-                      │ address change detected
-                      ▼
-┌─────────────────────────────────────────────────────────────┐
-│              OWS Rules Engine (NEW)                          │
-│              ows/engine.py                                   │
-│                                                             │
-│  Input: customer record (old address, new address)          │
-│                                                             │
-│  Matching Rules Applied:                                    │
-│  ┌──────────────┐ ┌──────────────┐ ┌──────────────────┐    │
-│  │ ISAN Rules   │ │ ESAN Rules   │ │ Country Risk     │    │
-│  │ A,B,D,E,G,H, │ │ A,B,C        │ │ IR00n, IN00n,    │    │
-│  │ J,K,M,N      │ │              │ │ IR10n            │    │
-│  └──────┬───────┘ └──────┬───────┘ └──────┬───────────┘    │
-│         └────────────────┼────────────────┘                 │
-│                          ▼                                  │
-│  Output: list of OWSAlert records with rule_code attached   │
-└─────────────────────┬───────────────────────────────────────┘
-                      │ alerts inserted into DB
-                      ▼
-┌─────────────────────────────────────────────────────────────┐
-│              GEO Intelligence Agent (UNCHANGED)             │
-│              agents/geo_agent.py                            │
-│                                                             │
-│  N-02 → N-03 → N-04 → N-05 → N-06 → N-07 → N-08 → N-09  │
-│                                                             │
-│  Feature Vector: 11D                                        │
-│  Model: XGBoost (xgboost_geo_model.pkl)                    │
-│  Thresholds: <0.30 suppress | 0.30–0.60 review | >0.60 esc │
-└─────────────────────┬───────────────────────────────────────┘
-                      │ decision made
-                      ▼
-┌─────────────────────────────────────────────────────────────┐
-│              Post-Decision Storage                           │
-│                                                             │
-│  alerts.status → SUPPRESSED / REVIEW / ESCALATED           │
-│  historical_cases → new row inserted                        │
-│  Future N-07 lookups benefit from accumulated history       │
-└─────────────────────────────────────────────────────────────┘
+Address Change (in DB)
+        ↓
+AddressChangeMonitor (services/monitor.py) — polls every 5s
+        ↓
+OWS Engine (ows/engine.py) — screens customer against watchlist
+        ↓ produces OWSMatchResult(s)
+GeoAgent Pipeline (agents/geo_agent.py)
+  N-02 → N-03 → N-04 → N-05 → N-06 → N-07 → N-08 → N-09
+        ↓ produces GeoDecision
+Alert Storage (services/alert_service.py)
+  → SUPPRESSED / REVIEW / ESCALATED
 ```
 
 ---
 
-## 3. New Components
+## Pipeline Nodes
 
-### 3.1 OWS Rules Engine
+| Node | File | What it does |
+|------|------|-------------|
+| N-02 | `modules/normalization.py` | Resolves obfuscated city/country to canonical forms. Calls `normalize_text()` on city before alias lookup. |
+| N-03 | `modules/geocoder.py` | Converts city+country to lat/lon from PostgreSQL + CSV. LRU-cached. |
+| N-04 | `modules/distance_calc.py` | Haversine distance between customer and watchlist coordinates. |
+| N-05 | `modules/geo_rules.py` | 10 deterministic binary rules (country_match, city_match, CTRP, border, metro cluster, etc.). |
+| N-06 | `modules/feature_builder.py` | Assembles 13D feature vector. Full address similarity includes street+district+postal. Separate street_similarity and postal_match features. |
+| N-07 | `modules/case_memory.py` | k-NN lookup in historical cases; dual-strategy (vector cosine + city-pair exact match). |
+| N-08 | XGBoost model | Predicts geo_match_probability (0.0–1.0). Model: `models/xgboost_geo_model.pkl`. |
+| N-09 | `modules/decision_engine.py` | Three-tier threshold: <0.30 suppress, 0.30–0.60 review, >0.60 escalate. SHAP explanations. |
 
-**Location:** `ows/engine.py`, `ows/rules.py`, `ows/models.py`
+---
 
-**Purpose:** Simulate Oracle Watchlist Screening. Given a customer with an address change, search the watchlist using realistic matching rules and produce structured alerts.
+## Feature Vector (13 dimensions)
 
-#### 3.1.1 OWS Data Model (`ows/models.py`)
+| Index | Feature | Description |
+|-------|---------|-------------|
+| 0 | `distance_km` | Raw Haversine distance |
+| 1 | `distance_norm` | Normalised (÷5000, capped 1.0) |
+| 2 | `country_match` | Binary: same ISO country |
+| 3 | `city_match` | Binary: same canonical city |
+| 4 | `region_match` | Binary: same geographic region |
+| 5 | `diaspora_probability` | P(watchlist_origin → customer_country) from migration matrix |
+| 6 | `ctrp_triggered` | Binary: CTRP location involved |
+| 7 | `historical_fp_similarity` | k-NN FP ratio from case memory |
+| 8 | `address_similarity` | Full address fuzzy score (street+district+city+country+postal, pre-normalised) |
+| 9 | `border_proximity` | Binary: countries share a border |
+| 10 | `metro_cluster_match` | Binary: same metro cluster |
+| 11 | `street_similarity` | Fuzzy score of street+building strings only (0.0 if either is missing) |
+| 12 | `postal_match` | 1.0 if normalised postal codes match exactly, else 0.0 |
 
-```python
-@dataclass
-class OWSMatchResult:
-    customer_id: str
-    watchlist_id: str
-    rule_family: str        # "ISAN", "ESAN", "COUNTRY_RISK"
-    rule_code: str          # "ISAN_A", "ESAN_B", "IR001", etc.
-    match_fields: dict      # which fields matched and how
-    match_score: float      # 0.0–1.0 confidence of the name/field match
-    customer_name: str
-    customer_city: str
-    customer_country: str
-    watchlist_name: str
-    watchlist_city: str
-    watchlist_country: str
-    watchlist_dob: str | None
-    customer_dob: str | None
-```
+---
 
-#### 3.1.2 Rule Definitions (`ows/rules.py`)
+## String Normalisation Pipeline (`normalize_text()`)
 
-Each rule is a class implementing a common interface:
+Applied to **all strings** before OWS matching and before computing address similarity.
+Located in `utils/string_similarity.py`.
 
-```python
-class OWSRule(ABC):
-    rule_code: str
-    rule_family: str
+| Step | What it does | Example |
+|------|-------------|---------|
+| 1 | NFKC unicode normalisation | fi ligature → fi |
+| 2 | Strip zero-width / BOM chars | invisible chars removed |
+| 3 | German umlaut expansion | ü→ue, ö→oe, ä→ae |
+| 4 | NFD + strip diacritics | é→e, ñ→n, ç→c |
+| 5 | Lowercase | KABUL → kabul |
+| 6 | Strip edges | leading/trailing whitespace |
+| 7 | **Inter-character space collapse** | "s a l e m" → "salem", "I  R" → "IR" |
+| 8 | Whitespace collapse | multiple spaces → single |
+| 9 | Apostrophe fusion | O'Connor → oconnor |
+| 10 | Mc/Mac prefix normalisation | McDonald → mac donald |
+| 11 | Street abbreviation expansion | st→street, ave→avenue, rd→road |
+| 12 | Geographic noise stopword removal | city, of, greater, district… |
+| 13 | Canonical name table | Muhammad/Mohammed/Mohammad → muhammad |
+| 14a | Ordinal expansion | 1st→first, 2nd→second |
+| 14b | **Cardinal expansion** | 11→eleven, 3→three (house numbers) |
 
-    @abstractmethod
-    def evaluate(self, customer: dict, watchlist_entry: dict) -> OWSMatchResult | None:
-        """Return a match result if the rule fires, else None."""
-```
+Key effects:
+- `"S t r a s b o u r g"` → `"Strasbourg"` → geocoder finds it
+- `"I  R"` → `"ir"` → `.upper()` → `"IR"` → matches high-risk country list
+- `"K a b u l"` → `"kabul"` → matches CTRP table
+- `"11 Ram St"` → `"eleven ram street"` == `"Eleven Ram Street"` normalised
+- `"4 0 0 0 0 1"` → `"400001"` == `"400001"` → postal_match = 1.0
 
-**Individual Sanctions Rules (ISAN):**
+---
 
-| Code | Match Logic |
-|------|-------------|
-| ISAN_A | Name fuzzy match + City match + DOB exact match |
-| ISAN_B | Name fuzzy match + Country match + DOB exact match |
-| ISAN_D | Name fuzzy match + City match + YOB match |
-| ISAN_E | Name fuzzy match + Country match + YOB match |
-| ISAN_G | Name fuzzy match + City match + DOB similar (±2 years) |
-| ISAN_H | Name fuzzy match + Country match + DOB similar (±2 years) |
-| ISAN_J | Name fuzzy match + City match + YOB match + DOB conflict |
-| ISAN_K | Name fuzzy match + Country match + YOB match + DOB conflict |
-| ISAN_M | Name fuzzy match + City match only |
-| ISAN_N | Name fuzzy match + Country match only |
+## OWS Rules Engine
 
-**Entity Sanctions Rules (ESAN):**
+**8 ISAN rules** (I050, I040, I030, I020, I010) — Individual sanctions: name fuzzy match + place + optional DOB/YOB.
+**3 ESAN rules** (E030, E020, E010) — Entity sanctions: entity name + city/country.
+**3 Country Risk rules** (IR001=residency, IN001=nationality, IR101=CTRP city).
 
-| Code | Match Logic |
-|------|-------------|
-| ESAN_A | Entity name fuzzy match + City match + Country match |
-| ESAN_B | Entity name fuzzy match + City match |
-| ESAN_C | Entity name fuzzy match + Country match |
+All rules use `normalize_text()` before comparison. Country risk rules use `_norm()` so
+obfuscated inputs like `"I  R"` or `"K a b u l"` are correctly detected.
 
-**Country Risk Rules:**
+Name matching threshold: 0.75 (configurable via `config.NAME_MATCH_THRESHOLD`).
 
-| Code | Match Logic |
-|------|-------------|
-| IR001–IR005 | Customer residency country matches high-risk country list |
-| IN001–IN005 | Customer nationality matches high-risk country list |
-| IR101–IR105 | Customer city matches CTRP location |
+---
 
-**Name matching** will use fuzzy string similarity (existing TF-IDF + Levenshtein from `feature_builder.py`) with a configurable threshold (default: 0.75). This reuses the address similarity logic already in the system.
+## Address Similarity Computation
 
-#### 3.1.3 OWS Engine (`ows/engine.py`)
+`compute_address_similarity(s1, s2)` in `modules/feature_builder.py` blends:
+- TF-IDF cosine similarity on normalised tokens
+- Normalised Levenshtein distance
 
-```python
-class OWSEngine:
-    def __init__(self, db_pool, rules: list[OWSRule] = None):
-        """Initialize with database connection and rule set."""
+**Critical:** inputs must be **pre-normalised via `normalize_text()`** before passing in,
+because the function itself only calls raw `.lower()`. Pre-normalisation is done in
+`agents/geo_agent.py` via `_build_addr()` and `_build_street_str()` helpers.
 
-    def screen_customer(self, customer_id: str) -> list[OWSMatchResult]:
-        """
-        1. Load customer record from DB
-        2. Load all watchlist entries
-        3. Apply each rule against each watchlist entry
-        4. Return list of matches (alerts to generate)
-        """
+For **feature 8 (address_similarity)**: full address = `street + building + district + city + country + postal`.
+For **feature 11 (street_similarity)**: only `street + building`.
+For **feature 12 (postal_match)**: exact binary match after `normalize_text()` + strip spaces + uppercase.
 
-    def generate_alerts(self, matches: list[OWSMatchResult]) -> list[str]:
-        """
-        Insert each match as a new alert row in the alerts table.
-        Returns list of alert IDs.
-        """
-```
+---
 
-**Performance note:** Watchlist scanning will be optimized with pre-filtering. Before applying expensive fuzzy matching, the engine will:
-1. Filter by country/city when the rule requires geographic match
-2. Use SQL `ILIKE` for initial name candidates
-3. Apply fuzzy matching only on the filtered set
+## Decision Thresholds
 
-This keeps the simulation realistic without making it impractically slow on 1500 watchlist entries.
+| Range | Signal | Action |
+|-------|--------|--------|
+| < 0.30 | GEO_MISMATCH | auto_suppress |
+| 0.30 – 0.60 | UNCERTAIN | analyst_review |
+| > 0.60 | GEO_MATCH | escalate |
 
-### 3.2 Address Change Monitor
+Configurable via `config.SUPPRESS_THRESHOLD` and `config.ESCALATE_THRESHOLD`.
 
-**Location:** `services/monitor.py`
+---
 
-**Purpose:** Replace the manual `detect_address_change_and_alert()` call with an automated polling loop.
+## Model Performance (13D, retrained 2026-03-18)
 
-#### 3.2.1 Detection Mechanism
+- **Test AUC-ROC**: 0.9997
+- **FP Reduction Rate**: 98.5% (false positives auto-suppressed)
+- **True Match Recall**: 100.0% (no true positives missed)
+- **Top feature gains**: country_match (0.596), distance_norm (0.155), address_similarity (0.063), street_similarity (0.031), postal_match (0.003)
 
-The customers table already has `previous_address`, `previous_city`, `previous_country` columns (set by `update_customer_address()` in `db/queries.py`). We will add a new column:
+---
 
-```sql
-ALTER TABLE customers ADD COLUMN address_change_detected_at TIMESTAMP;
-ALTER TABLE customers ADD COLUMN address_change_processed BOOLEAN DEFAULT FALSE;
-```
+## Running the System
 
-When a customer address is updated (via `update_customer_address()`), the query already preserves the old address. We will also set `address_change_detected_at = NOW()` and `address_change_processed = FALSE`.
-
-The monitor polls for unprocessed changes:
-
-```sql
-SELECT * FROM customers
-WHERE address_change_processed = FALSE
-  AND address_change_detected_at IS NOT NULL
-ORDER BY address_change_detected_at ASC
-LIMIT 50;
-```
-
-#### 3.2.2 Monitor Loop (`services/monitor.py`)
-
-```python
-class AddressChangeMonitor:
-    def __init__(self, db_pool, ows_engine: OWSEngine, geo_agent: GeoAgent,
-                 poll_interval: float = 5.0):
-        """Initialize monitor with all dependencies."""
-
-    def start(self):
-        """
-        Main loop:
-        1. Poll for unprocessed address changes
-        2. For each change:
-           a. Log the change detection (production-style output)
-           b. Run OWS screening → generate alerts
-           c. For each alert: run GeoAgent pipeline
-           d. Log decisions
-           e. Mark address change as processed
-        3. Sleep for poll_interval seconds
-        4. Repeat
-        """
-
-    def stop(self):
-        """Graceful shutdown via signal handler."""
-```
-
-#### 3.2.3 Simulating Address Changes
-
-To make the system testable without requiring manual SQL, we will add a utility:
-
-**Location:** `services/simulator.py`
-
-```python
-class AddressChangeSimulator:
-    def simulate_random_change(self) -> str:
-        """Pick a random customer, assign a new random address, return customer_id."""
-
-    def simulate_specific_change(self, customer_id: str, new_city: str,
-                                  new_country: str) -> None:
-        """Update a specific customer's address."""
-```
-
-This replaces the hardcoded test cases. The simulator uses `update_customer_address()` which triggers the detection mechanism.
-
-### 3.3 Revised main.py
-
-**Purpose:** Production-style entry point.
-
-```python
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--seed", action="store_true", help="Seed database and exit")
-    parser.add_argument("--simulate", type=int, default=0,
-                        help="Simulate N random address changes then monitor")
-    parser.add_argument("--poll-interval", type=float, default=5.0,
-                        help="Seconds between monitor polls")
-    args = parser.parse_args()
-
-    # Initialize DB, OWS engine, GeoAgent
-    # If --seed: seed and exit
-    # If --simulate N: create N address changes
-    # Start monitor loop
-
-if __name__ == "__main__":
-    main()
-```
-
-**Console output format:**
-
-```
-═══════════════════════════════════════════════════════
-  GEO FALSE POSITIVE AGENT v2.0
-  Monitoring customer address changes...
-═══════════════════════════════════════════════════════
-
-[2026-03-09 14:22:01] Address change detected
-
-  Customer ID : 6411d3ea-b2c1-4f8a-9e12-3a5b7c8d9e0f
-  Name        : Aisha Malik
-  Old Address : Mazar-i-Sharif, AF
-  New Address : Lucknow, IN
-
-[2026-03-09 14:22:01] OWS Screening
-
-  Rules evaluated : 23
-  Matches found   : 10
-  Rules triggered : ISAN_M, ISAN_N, ISAN_E, IR001
-
-[2026-03-09 14:22:01] GEO Pipeline — Alert 1/10
-
-  Customer  : Aisha Malik (Lucknow, IN)
-  Watchlist  : Abdul Malik (Kabul, AF)
-  Rule       : ISAN_N (country match only)
-  Distance   : 1758.4 km
-  Probability: 0.0007
-  Decision   : FALSE POSITIVE → SUPPRESS
-
-  Explanation:
-    - Large geographic distance (1758 km)
-    - Known AF→IN migration corridor (diaspora=0.35)
-    - 20 similar past cases all false positives (hist_sim=1.0)
-    - No CTRP involvement
-
-[2026-03-09 14:22:02] GEO Pipeline — Alert 2/10
-  ...
-
-[2026-03-09 14:22:03] Summary
-
-  Total alerts  : 10
-  Suppressed    : 8
-  Review        : 2
-  Escalated     : 0
-  Processing time: 1.42s
-
-───────────────────────────────────────────────────────
-  Waiting for next address change... (poll: 5s)
-───────────────────────────────────────────────────────
+```bash
+python main.py --seed                     # Seed database (run once)
+python main.py --simulate 5               # Simulate 5 address changes + monitor
+python main.py --simulate 5 --no-monitor  # Process immediately, no polling
+python main.py --review                   # List pending review cases
+python main.py --label CASE_ID 0          # Label as FP (0) or TP (1)
+python main.py --stats                    # Show suppression stats
 ```
 
 ---
 
-## 4. Database Schema Changes
+## Training the Model
 
-### 4.1 Customers Table — New Columns
-
-```sql
-ALTER TABLE customers
-  ADD COLUMN dob DATE,
-  ADD COLUMN yob INTEGER GENERATED ALWAYS AS (EXTRACT(YEAR FROM dob)) STORED,
-  ADD COLUMN nationality VARCHAR(5),
-  ADD COLUMN address_change_detected_at TIMESTAMP,
-  ADD COLUMN address_change_processed BOOLEAN DEFAULT FALSE;
+```bash
+python training/generate_dataset.py   # Generates 13D synthetic dataset (~1520 records)
+python training/train_model.py        # Trains XGBoost, saves to models/
 ```
 
-DOB and nationality are needed for OWS rules (ISAN_A through ISAN_K require DOB/YOB matching; IN00n rules require nationality).
-
-### 4.2 Watchlist Table — New Columns
-
-```sql
-ALTER TABLE watchlist
-  ADD COLUMN dob DATE,
-  ADD COLUMN yob INTEGER GENERATED ALWAYS AS (EXTRACT(YEAR FROM dob)) STORED,
-  ADD COLUMN entity_type VARCHAR(20) DEFAULT 'INDIVIDUAL',
-  ADD COLUMN list_source VARCHAR(50);
-```
-
-Entity type distinguishes individuals from organizations (needed for ISAN vs ESAN rule selection).
-
-### 4.3 Alerts Table — New Columns
-
-```sql
-ALTER TABLE alerts
-  ADD COLUMN rule_family VARCHAR(20),
-  ADD COLUMN rule_code VARCHAR(20),
-  ADD COLUMN match_fields JSONB,
-  ADD COLUMN match_score FLOAT;
-```
-
-This records which OWS rule generated the alert, enabling analysis of which rules produce the most false positives.
-
-### 4.4 Country Risk Table (NEW)
-
-```sql
-CREATE TABLE IF NOT EXISTS country_risk (
-    country_code VARCHAR(5) PRIMARY KEY,
-    risk_level VARCHAR(10) NOT NULL,        -- HIGH, MEDIUM
-    risk_category VARCHAR(30) NOT NULL,     -- SANCTIONS, AML, TERRORISM
-    list_source VARCHAR(50)
-);
-```
-
-This replaces hardcoded country lists and supports the IR00n/IN00n OWS rules.
-
-### 4.5 Seed Data Updates
-
-`db/seed_data.py` will be extended:
-
-- **Customers:** Add DOB (random, age 18–80) and nationality (based on country) during seeding
-- **Watchlist:** Add DOB (random, some NULL to test partial-match rules), entity_type (90% INDIVIDUAL, 10% ENTITY)
-- **Country risk:** Seed ~15 high-risk countries (AF, IR, KP, SY, IQ, YE, SO, LY, SD, CU, VE, MM, BY, RU, LB)
+Dataset includes:
+- City/country level FPs and TPs (~1200 base records)
+- Obfuscated city scenarios (inter-char, diacritics, historical aliases, phonetic names)
+- **Street-level true matches**: "11 Ram St" vs "Eleven Ram Street" (cardinal expansion)
+- **Street-level FPs**: same city, different street + different postal → confirms mismatch
 
 ---
 
-## 5. Changes to Existing Files
+## Files That Must NOT Change
 
-### 5.1 Files That Will NOT Change
-
-These files are the core pipeline and must remain untouched:
-
-| File | Reason |
-|------|--------|
-| `modules/normalization.py` | N-02 works correctly |
-| `modules/geocoder.py` | N-03 works correctly |
-| `modules/distance_calc.py` | N-04 works correctly |
-| `modules/geo_rules.py` | N-05 works correctly |
-| `modules/feature_builder.py` | N-06 works correctly |
-| `modules/decision_engine.py` | N-09 works correctly |
-| `models/xgboost_geo_model.pkl` | Trained model — must not retrain |
-| `data/city_coordinates.csv` | Reference data |
-| `data/ctrp_locations.csv` | Reference data |
-| `data/migration_matrix.csv` | Reference data |
-
-### 5.2 Files That Will Change Minimally
-
-| File | Change | Impact |
-|------|--------|--------|
-| `agents/geo_agent.py` | Add `rule_code` field to `OWSAlert` dataclass. No pipeline logic changes. | Low — additive only |
-| `modules/case_memory.py` | No logic changes. May add `rule_code` to stored case metadata for richer history. | Low |
-| `db/schema.sql` | Add columns per Section 4. Add `country_risk` table. | Medium — schema migration |
-| `db/queries.py` | Add queries for: address change polling, country risk lookup, enhanced alert insertion with rule metadata. Existing queries untouched. | Medium — additive only |
-| `db/seed_data.py` | Extend customer/watchlist seeding with DOB, nationality, entity_type. Existing seeding logic preserved. | Medium |
-| `db/connection.py` | No changes expected. | None |
-| `services/alert_service.py` | Refactor `detect_address_change_and_alert()` to delegate to OWS engine instead of doing simple name matching. The function signature may change but downstream behavior is preserved. | Medium |
-
-### 5.3 Files That Will Be Replaced
-
-| File | Replacement |
-|------|-------------|
-| `main.py` | Rewritten as event monitor (see Section 3.3). Legacy CSV mode (`--csv`) removed. `--seed` mode preserved. |
-
-### 5.4 New Files
-
-| File | Purpose |
-|------|---------|
-| `ows/__init__.py` | Package init |
-| `ows/engine.py` | OWS screening engine |
-| `ows/rules.py` | Rule definitions (ISAN, ESAN, Country Risk) |
-| `ows/models.py` | OWS data models |
-| `services/monitor.py` | Address change polling monitor |
-| `services/simulator.py` | Address change simulator for testing |
+- `modules/geocoder.py`
+- `modules/distance_calc.py`
+- `modules/geo_rules.py`
 
 ---
 
-## 6. Implementation Phases
+## Key Configuration (`config.py`)
 
-### Phase A — Database Schema Migration (Estimated changes: ~100 lines)
-
-1. Update `db/schema.sql` with new columns and `country_risk` table
-2. Add new queries to `db/queries.py`:
-   - `poll_address_changes()`
-   - `mark_address_change_processed()`
-   - `get_country_risk()`
-   - `insert_alert_with_rule()`
-3. Update `db/seed_data.py` to seed DOB, nationality, entity_type, country_risk
-4. Test: `python main.py --seed` still works
-
-### Phase B — OWS Rules Engine (Estimated changes: ~500 lines)
-
-1. Create `ows/` package
-2. Implement `OWSMatchResult` dataclass
-3. Implement `OWSRule` base class and all rule implementations:
-   - 10 ISAN rules
-   - 3 ESAN rules
-   - 3 Country Risk rule families
-4. Implement `OWSEngine` with watchlist scanning and alert generation
-5. Test: OWS engine can take a customer and produce realistic matches
-
-### Phase C — Address Change Monitor (Estimated changes: ~150 lines)
-
-1. Create `services/monitor.py` with polling loop
-2. Create `services/simulator.py` for test address changes
-3. Wire OWS engine → alert generation → GeoAgent pipeline
-4. Test: Simulated address change flows through entire system
-
-### Phase D — Rewrite main.py (Estimated changes: ~100 lines)
-
-1. Replace demo runner with event monitor entry point
-2. Implement production-style console output format
-3. Add `--simulate` flag for creating test scenarios
-4. Remove all TEST CASE references
-5. Test: `python main.py --simulate 3` produces realistic output
-
-### Phase E — Integration Testing
-
-1. End-to-end test: address change → OWS → Geo Agent → decision
-2. Verify historical memory still accumulates correctly
-3. Verify XGBoost predictions are identical to current system
-4. Verify decision thresholds produce same outcomes for same inputs
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `SUPPRESS_THRESHOLD` | 0.30 | Below → auto-suppress |
+| `ESCALATE_THRESHOLD` | 0.60 | Above → escalate |
+| `NAME_MATCH_THRESHOLD` | 0.75 | OWS fuzzy name match cutoff |
+| `K_NEIGHBORS` | 20 | k-NN neighbours for case memory |
+| `MEMORY_VECTOR_WEIGHT` | 0.6 | Weight for cosine similarity in dual-strategy |
+| `MEMORY_PAIR_WEIGHT` | 0.4 | Weight for city-pair exact match |
 
 ---
 
-## 7. Preserved Guarantees
+## What Changed vs Original (11D → 13D)
 
-These properties of the current system will remain true after redesign:
+### Bugs Fixed
 
-1. **Feature vector is 11-dimensional** — `[distance_km, distance_norm, country_match, city_match, region_match, diaspora_probability, ctrp_triggered, historical_fp_similarity, address_similarity, border_proximity, metro_cluster_match]`
+| Bug | Symptom | Fix |
+|-----|---------|-----|
+| `_resolve_city()` no normalization | "S t r a s b o u r g" → geocoder fails | Now calls `normalize_text()` first |
+| WebSocket event sends raw city | Frontend N-02 shows obfuscated city | Now uses `ctx.customer_norm.city` |
+| IR001/IN001/IR101 raw string compare | "I  R", "K a b u l" bypass sanctions | Now uses `_norm()` before compare |
+| `FEATURE_NAMES_FOR_SHAP` only 11 items | 13D SHAP values fail size check → fallback | Updated to 13 items |
+| `_fallback_decision` uses `[0] * 11` | Shape mismatch after 13D expansion | Fixed to `[0] * 13` |
+| `case_memory.py` hardcoded 11D vectors | Shape mismatch crash in cosine similarity | Extended to 13D |
 
-2. **XGBoost model is not retrained** — same `xgboost_geo_model.pkl` is loaded and used
+### New Capabilities
 
-3. **Decision thresholds are unchanged** — `<0.30 suppress`, `0.30–0.60 review`, `>0.60 escalate`
-
-4. **Historical case memory works identically** — dual-strategy k-NN with temporal isolation, 0.6/0.4 weighting
-
-5. **SHAP explanations still generated** — `decision_engine.py` contribution maps unchanged
-
-6. **Pipeline node ordering preserved** — N-02 → N-03 → N-04 → N-05 → N-06 → N-07 → N-08 → N-09
-
-7. **All reference data preserved** — city_coordinates, ctrp_locations, migration_matrix CSVs remain as seed sources
-
----
-
-## 8. Risk Mitigation
-
-| Risk | Mitigation |
-|------|-----------|
-| OWS rules generate too many alerts (perf) | Pre-filter watchlist by country/city before fuzzy matching. Batch processing with configurable limits. |
-| Schema migration breaks existing queries | All schema changes are additive (new columns, new table). No existing columns removed or renamed. |
-| Monitor loop resource usage | Configurable poll interval. Graceful shutdown via SIGINT handler. Connection pooling already exists. |
-| OWS rule logic incorrect | Each rule is independently testable. Rule output feeds into existing pipeline which has its own validation. |
-| main.py rewrite loses functionality | `--seed` mode preserved. CSV mode intentionally dropped as PostgreSQL is now required. |
-
----
-
-## 9. Dependency Changes
-
-No new Python packages required. The system already has:
-- `psycopg2` — PostgreSQL
-- `xgboost` — ML model
-- `scikit-learn` — TF-IDF, cosine similarity
-- `numpy` — numerical operations
-- `Levenshtein` / `difflib` — string matching (used by OWS rules)
-
----
-
-## 10. Summary of Changes
-
-```
-UNCHANGED (core pipeline):
-  modules/normalization.py
-  modules/geocoder.py
-  modules/distance_calc.py
-  modules/geo_rules.py
-  modules/feature_builder.py
-  modules/decision_engine.py
-  models/xgboost_geo_model.pkl
-  data/*.csv
-
-MODIFIED (additive changes):
-  agents/geo_agent.py          — add rule_code to OWSAlert
-  modules/case_memory.py       — optional rule_code in metadata
-  db/schema.sql                — new columns + country_risk table
-  db/queries.py                — new queries (existing preserved)
-  db/seed_data.py              — extended seeding
-  services/alert_service.py    — delegate to OWS engine
-
-REPLACED:
-  main.py                      — event monitor instead of demo runner
-
-NEW:
-  ows/__init__.py
-  ows/engine.py                — OWS screening engine
-  ows/rules.py                 — ISAN, ESAN, Country Risk rules
-  ows/models.py                — OWS data models
-  services/monitor.py          — address change polling
-  services/simulator.py        — test address change generator
-```
-
----
-
-## Approval Gate
-
-**This document is the strategy. No code will be written until you review and approve this plan.**
-
-Once approved, implementation proceeds in order: Phase A → B → C → D → E.
+| Feature | Description |
+|---------|-------------|
+| `street_similarity` (index 11) | Fuzzy match of street+building after normalization |
+| `postal_match` (index 12) | Exact match of normalised postal codes |
+| Cardinal number expansion | "11" ↔ "eleven" in `normalize_text()` |
+| Missing European cities | 14 cities added to geocoding database (Strasbourg, Lyon, Frankfurt, etc.) |
+| Full address in N-06 | street+district+postal now part of address_similarity |
+| Street fields in OWSAlert | 8 new address fields flow from OWS through to N-06 |

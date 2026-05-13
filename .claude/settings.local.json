@@ -2,7 +2,12 @@
   "permissions": {
     "allow": [
       "Bash(python training/generate_dataset.py)",
-      "Bash(python training/train_model.py)"
+      "Bash(python training/train_model.py)",
+      "Bash(npm install react-router-dom)",
+      "Bash(npx tsc --noEmit)",
+      "Bash(npm run build)",
+      "Bash(python main.py --seed)",
+      "Bash(python -c \":*)"
     ]
   }
 }

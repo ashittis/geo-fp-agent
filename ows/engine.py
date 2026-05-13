@@ -10,8 +10,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-from .models import OWSMatchResult
-from .rules import OWSRule, get_all_rules
+import config
+from .models import OWSMatchResult, RuleEvalTrace
+from .rules import OWSRule, get_all_rules, _check_name_match
 
 
 class OWSEngine:
@@ -22,7 +23,7 @@ class OWSEngine:
     Pre-filters watchlist by name similarity before applying expensive rules.
     """
 
-    def __init__(self, rules: list[OWSRule] = None, name_threshold: float = 0.75):
+    def __init__(self, rules: list[OWSRule] = None, name_threshold: float = config.NAME_MATCH_THRESHOLD):
         self._rules = rules or []
         self._name_threshold = name_threshold
         self._high_risk_countries: set[str] = set()
@@ -91,6 +92,75 @@ class OWSEngine:
                     matches.append(result)
 
         return matches
+
+    def screen_customer_with_trace(self, customer: dict) -> tuple[list[OWSMatchResult], list[RuleEvalTrace]]:
+        """
+        Screen customer with full per-rule evaluation trace for observability.
+
+        For ISAN/ESAN rules: traces against the best name-matching candidate.
+        For country risk rules: traces directly against the customer.
+        Returns (matches, traces) — traces has one entry per rule.
+        """
+        from db.queries import get_watchlist_by_name_fuzzy
+
+        matches: list[OWSMatchResult] = []
+        traces: list[RuleEvalTrace] = []
+        seen_keys: set[str] = set()
+
+        candidates = get_watchlist_by_name_fuzzy(customer.get("name", ""))
+
+        non_cr_rules = [r for r in self._rules if r.rule_family != "COUNTRY_RISK"]
+        cr_rules = [r for r in self._rules if r.rule_family == "COUNTRY_RISK"]
+
+        if candidates:
+            # Find best candidate by name similarity for trace display
+            scored = sorted(
+                [(_check_name_match(customer, wl, 0.0)[1], wl) for wl in candidates],
+                key=lambda x: x[0], reverse=True,
+            )
+            best_candidate = scored[0][1]
+
+            # Build one trace per ISAN/ESAN rule against the best candidate
+            for rule in non_cr_rules:
+                trace = rule.evaluate_with_trace(customer, best_candidate)
+                trace.num_candidates = len(candidates)
+                traces.append(trace)
+
+            # Collect actual matches across all candidates using production threshold
+            for wl_entry in candidates:
+                for rule in non_cr_rules:
+                    result = rule.evaluate(customer, wl_entry, self._name_threshold)
+                    if result:
+                        key = f"{result.customer_id}|{result.watchlist_id}|{result.rule_code}"
+                        if key not in seen_keys:
+                            seen_keys.add(key)
+                            matches.append(result)
+        else:
+            # No name candidates — build empty traces
+            for rule in non_cr_rules:
+                traces.append(RuleEvalTrace(
+                    rule_code=rule.rule_code, rule_family=rule.rule_family,
+                    watchlist_name="", watchlist_city="", watchlist_country="",
+                    field_checks={"name_score": 0.0, "name_passed": False},
+                    passed=False, num_candidates=0,
+                ))
+
+        # Country risk rules — evaluated against the customer directly
+        placeholder_wl = candidates[0] if candidates else {
+            "watchlist_id": "", "name": "", "city": "", "country": "",
+            "entity_type": "INDIVIDUAL",
+        }
+        for rule in cr_rules:
+            trace = rule.evaluate_with_trace(customer, placeholder_wl)
+            traces.append(trace)
+            result = rule.evaluate(customer, placeholder_wl, self._name_threshold)
+            if result:
+                key = f"{customer.get('customer_id', '')}|{result.rule_code}"
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    matches.append(result)
+
+        return matches, traces
 
     def generate_alerts(self, matches: list[OWSMatchResult]) -> list[str]:
         """

@@ -84,14 +84,20 @@ def get_pending_alerts() -> list[dict]:
 
 
 def complete_alert(alert_id: str, decision_signal: str):
-    """Update alert status based on pipeline decision signal."""
+    """Update alert status based on pipeline decision signal and record audit trail."""
     status_map = {
         "GEO_MISMATCH": "SUPPRESSED",
         "UNCERTAIN": "REVIEW",
         "GEO_MATCH": "ESCALATED",
     }
-    status = status_map.get(decision_signal, "REVIEW")
-    queries.update_alert_status(alert_id, status)
+    new_status = status_map.get(decision_signal, "REVIEW")
+    queries.update_alert_status(alert_id, new_status)
+    queries.record_status_transition(
+        alert_id=alert_id,
+        old_status="NEW",
+        new_status=new_status,
+        reason=f"GEO pipeline decision: {decision_signal}",
+    )
 
 
 def store_case_result(

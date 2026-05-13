@@ -12,6 +12,9 @@ import random
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from db import queries
+from utils.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 # Pool of cities to use as new addresses
 CITY_POOL = [
@@ -53,7 +56,7 @@ class AddressChangeSimulator:
 
         customers = queries.get_all_customers(limit=200)
         if not customers:
-            print("  No customers found. Run --seed first.")
+            logger.warning("No customers found. Run --seed first.")
             return []
 
         # Pick customers that have watchlist matches (more interesting)
@@ -73,8 +76,12 @@ class AddressChangeSimulator:
         results = []
         for cust in selected:
             current_city = (cust.get("city") or "").lower()
-            # Pick a new city different from current
-            candidates = [(c, cc) for c, cc in CITY_POOL if c.lower() != current_city]
+            current_country = (cust.get("country") or "").upper()
+            # Pick a new (city, country) pair different from current location
+            candidates = [
+                (c, cc) for c, cc in CITY_POOL
+                if not (c.lower() == current_city and cc.upper() == current_country)
+            ]
             if not candidates:
                 candidates = [("London", "GB")]
 
@@ -101,4 +108,61 @@ class AddressChangeSimulator:
             new_address=new_address,
             new_city=new_city,
             new_country=new_country,
+        )
+
+    def simulate_granular_change(self, customer_id: str,
+                                  change_field: str, new_value: str) -> dict | None:
+        """
+        Change a single address field on a customer (e.g. just house_or_building).
+        Valid change_field values: house_or_building, flat_or_apt_num, street,
+                                   district, state_or_province, postal_code,
+                                   city, country.
+        The addr_hash will differ from the stored hash, so address_change_detected_at
+        is set and the monitor will wake up and trigger OWS screening.
+        """
+        customer = queries.get_customer(customer_id)
+        if not customer:
+            logger.warning(f"Customer {customer_id} not found.")
+            return None
+
+        # Apply the single-field change on top of existing values
+        fields = {
+            "new_city": customer.get("city") or "",
+            "new_country": customer.get("country") or "",
+            "street": customer.get("street"),
+            "house_or_building": customer.get("house_or_building"),
+            "flat_or_apt_num": customer.get("flat_or_apt_num"),
+            "district": customer.get("district"),
+            "state_or_province": customer.get("state_or_province"),
+            "postal_code": customer.get("postal_code"),
+        }
+
+        if change_field in ("city", "new_city"):
+            fields["new_city"] = new_value
+        elif change_field in ("country", "new_country"):
+            fields["new_country"] = new_value
+        elif change_field in fields:
+            fields[change_field] = new_value
+        else:
+            logger.warning(f"Unknown change_field: {change_field}")
+            return None
+
+        city = fields["new_city"]
+        country = fields["new_country"]
+        country_name = COUNTRY_NAMES.get(country, country)
+        house = fields["house_or_building"] or ""
+        street = fields["street"] or ""
+        new_address = f"{house} {street}, {city}, {country_name}".strip(", ")
+
+        return queries.update_customer_address(
+            customer_id=customer_id,
+            new_address=new_address,
+            new_city=city,
+            new_country=country,
+            street=fields["street"],
+            house_or_building=fields["house_or_building"],
+            flat_or_apt_num=fields["flat_or_apt_num"],
+            district=fields["district"],
+            state_or_province=fields["state_or_province"],
+            postal_code=fields["postal_code"],
         )

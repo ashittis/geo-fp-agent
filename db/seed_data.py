@@ -11,6 +11,8 @@ Populates the geo_screening_system database with:
 """
 
 import csv
+import hashlib
+import json
 import os
 import sys
 import uuid
@@ -114,6 +116,131 @@ ENTITY_NAMES = [
     "Minsk Industrial Holdings", "Caracas Oil Services", "Mogadishu Trade Network",
     "Khartoum Resources Ltd", "Tripoli Maritime Co.", "Sanaa Agricultural Group",
 ]
+
+# ── Address pools for granular address seeding ─────────────────────────────
+
+STREETS_BY_COUNTRY = {
+    "IR": ["Vali Asr Avenue", "Enghelab Avenue", "Ferdowsi Street", "Zand Street",
+           "Khaju Bridge Road", "Imam Khomeini Boulevard", "Azadi Street"],
+    "KP": ["Ryomyong Street", "Kwangbok Street", "Chongchun Street", "Mirae Street",
+           "Sungri Street", "Tongil Street"],
+    "SY": ["Al Thawra Street", "Baron Street", "Straight Street", "Al Jalaa Avenue",
+           "Martyrs Square Road", "Damascus Highway"],
+    "IQ": ["Al Rashid Street", "Karada Street", "Palestine Street", "Nidhal Street",
+           "Al Mansour Boulevard", "Saadoun Street"],
+    "AF": ["Flower Street", "Chicken Street", "Kabul River Road", "Darulaman Road",
+           "Jalalabad Highway", "Pashtunistan Square"],
+    "IN": ["MG Road", "Nehru Place", "Linking Road", "Brigade Road",
+           "Anna Salai", "Park Street", "Connaught Place"],
+    "PK": ["Mall Road", "Shahrah-e-Faisal", "Main Boulevard", "Clifton Road",
+           "Gulberg Main Boulevard", "Johar Town Road"],
+    "DE": ["Hauptstrasse", "Kantstrasse", "Friedrichstrasse", "Unter den Linden",
+           "Maximilianstrasse", "Leopoldstrasse"],
+    "GB": ["High Street", "King Street", "Church Road", "Victoria Road",
+           "London Road", "Manor Road", "Park Avenue"],
+    "FR": ["Rue de Rivoli", "Boulevard Haussmann", "Rue du Faubourg", "Avenue Montaigne",
+           "Champs-Elysees", "Rue Lafayette"],
+    "RU": ["Tverskaya Street", "Arbat Street", "Nevsky Prospect", "Lenina Avenue",
+           "Pushkinskaya Street", "Kutuzovsky Prospect"],
+    "CU": ["Calle Obispo", "Calle 23", "Malecon Avenue", "Calle Obrapia",
+           "Paseo del Prado", "Calle San Rafael"],
+    "DEFAULT": ["Main Street", "Central Avenue", "Park Road", "Station Road",
+                "Market Street", "Commercial Road", "Industrial Boulevard"],
+}
+
+DISTRICTS_BY_COUNTRY = {
+    "IR": ["District 6", "District 12", "District 1", "District 3", "District 22"],
+    "KP": ["Mangyongdae", "Chung District", "Moranbong", "Songyo", "Rakrang"],
+    "SY": ["Old City", "Mezzeh", "Bab Touma", "Shaalan", "Kafr Sousa"],
+    "IQ": ["Karrada", "Mansour", "Rusafa", "Karkh", "Sadr City"],
+    "AF": ["District 1", "Karte Char", "Shar-e-Naw", "Microrayon", "Khair Khana"],
+    "IN": ["Civil Lines", "Gomti Nagar", "Hazratganj", "Indiranagar", "Bandra"],
+    "PK": ["Gulberg", "Defence", "Model Town", "Saddar", "Clifton"],
+    "DE": ["Mitte", "Prenzlauer Berg", "Schwabing", "Altstadt", "Neustadt"],
+    "GB": ["City Centre", "West End", "East End", "Canary Wharf", "Kensington"],
+    "DEFAULT": ["District 1", "Central District", "North Quarter", "South Quarter", "Old Town"],
+}
+
+STATES_BY_COUNTRY = {
+    "IR": ["Tehran Province", "Isfahan Province", "Fars Province", "Khorasan Province",
+           "Khuzestan Province", "East Azerbaijan"],
+    "KP": ["Pyongyang Province", "North Hamgyong", "South Hamgyong", "North Pyongan"],
+    "SY": ["Damascus Governorate", "Aleppo Governorate", "Homs Governorate", "Latakia Governorate"],
+    "IQ": ["Baghdad Governorate", "Basra Governorate", "Mosul Governorate", "Erbil Governorate"],
+    "AF": ["Kabul Province", "Herat Province", "Kandahar Province", "Balkh Province"],
+    "IN": ["Uttar Pradesh", "Maharashtra", "Karnataka", "Tamil Nadu", "West Bengal"],
+    "PK": ["Punjab", "Sindh", "Khyber Pakhtunkhwa", "Balochistan"],
+    "DE": ["Bavaria", "Berlin", "North Rhine-Westphalia", "Baden-Württemberg", "Hamburg"],
+    "GB": ["England", "Scotland", "Wales", "Northern Ireland"],
+    "RU": ["Moscow Oblast", "Saint Petersburg", "Novosibirsk Oblast", "Tatarstan"],
+    "CU": ["La Habana", "Santiago de Cuba", "Villa Clara", "Matanzas"],
+    "DEFAULT": ["Central Province", "Northern Region", "Southern Region", "Eastern Province"],
+}
+
+POSTAL_PREFIXES_BY_COUNTRY = {
+    "IR": (10, 99, 7),    # Iranian postal codes are 10 digits
+    "KP": (None, None, 0),
+    "SY": (None, None, 0),
+    "IN": (110, 999, 6),
+    "PK": (10, 99, 5),
+    "DE": (10, 99, 5),
+    "GB": (None, None, 0),  # UK uses letter+number format
+    "RU": (100, 999, 6),
+    "CU": (10, 99, 5),
+    "DEFAULT": (10, 99, 5),
+}
+
+HOUSE_NUMBERS = [
+    "1", "2", "3", "5", "7", "10", "12", "14", "17", "21", "23", "25", "30",
+    "34", "45", "47", "50", "52", "67", "72", "88", "90", "100", "120",
+    "12A", "34B", "45C", "Block 3", "Block 7", "Unit 5", "Unit 12",
+    "Flat 4", "Flat 8", "Building 2", "Tower A", "Tower B",
+]
+
+FLAT_NUMBERS = [
+    None, None, None, None,  # Most addresses have no flat number
+    "Apt 1", "Apt 2", "Apt 4B", "Apt 7", "Apt 12",
+    "Floor 2", "Floor 3", "Floor 5",
+    "Suite 101", "Suite 203",
+]
+
+
+def _seed_addr_hash(city: str, country: str, street: str, house: str,
+                    flat: str, district: str, state: str, postal: str) -> str:
+    raw = json.dumps(
+        [city, country, street, house, flat, district, state, postal],
+        sort_keys=True, default=str
+    )
+    return hashlib.md5(raw.encode()).hexdigest()
+
+
+def _gen_address_fields(country: str, city: str) -> dict:
+    """Generate realistic granular address fields for a given country."""
+    streets = STREETS_BY_COUNTRY.get(country, STREETS_BY_COUNTRY["DEFAULT"])
+    districts = DISTRICTS_BY_COUNTRY.get(country, DISTRICTS_BY_COUNTRY["DEFAULT"])
+    states = STATES_BY_COUNTRY.get(country, STATES_BY_COUNTRY["DEFAULT"])
+
+    house = random.choice(HOUSE_NUMBERS)
+    flat = random.choice(FLAT_NUMBERS)
+    street = random.choice(streets)
+    district = random.choice(districts)
+    state = random.choice(states)
+
+    lo, hi, digits = POSTAL_PREFIXES_BY_COUNTRY.get(country, POSTAL_PREFIXES_BY_COUNTRY["DEFAULT"])
+    if lo and digits:
+        postal = str(random.randint(lo * (10 ** (digits - 2)), hi * (10 ** (digits - 2))))
+    else:
+        postal = None
+
+    return {
+        "house_or_building": house,
+        "flat_or_apt_num": flat,
+        "street": street,
+        "district": district,
+        "state_or_province": state,
+        "postal_code": postal,
+    }
+
 
 HIGH_RISK_COUNTRIES = [
     ("AF", "HIGH", "SANCTIONS", "OFAC_SDN"),
@@ -272,13 +399,48 @@ def seed_watchlist(n: int = 1500):
                 yob_val = None
 
             country = city_data["country"]
+            city = city_data["city"]
             ctrp_flag = country in ctrp_countries
+
+            # Generate granular address fields
+            addr = _gen_address_fields(country, city)
+
+            # Effectiveness dates: eff_from random 2018-2024, eff_to 9999 (90%) or past (10%)
+            eff_from = datetime(
+                random.randint(2018, 2024),
+                random.randint(1, 12),
+                random.randint(1, 28),
+            )
+            if random.random() < 0.10:
+                # 10% expired entries
+                eff_to = datetime(
+                    random.randint(2019, 2024),
+                    random.randint(1, 12),
+                    random.randint(1, 28),
+                )
+                if eff_to <= eff_from:
+                    eff_to = eff_from + timedelta(days=365)
+                # Make sure eff_to is in the past
+                if eff_to > datetime.now():
+                    eff_to = datetime(2023, 6, 30)
+            else:
+                eff_to = datetime(9999, 12, 31)
+
+            addr_hash = _seed_addr_hash(
+                city, country,
+                addr["street"], addr["house_or_building"], addr["flat_or_apt_num"],
+                addr["district"], addr["state_or_province"], addr["postal_code"],
+            )
+            wtchlst_entr_id = f"LGE{i + 1:07d}"
 
             cur.execute(
                 "INSERT INTO watchlist "
                 "(watchlist_id, name, aliases, dob, yob, entity_type, list_source, "
-                " city, country, sanction_type, risk_level, ctrp_flag) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                " city, country, sanction_type, risk_level, ctrp_flag, "
+                " wtchlst_entr_id, flat_or_apt_num, house_or_building, street, "
+                " district, state_or_province, postal_code, addr_hash, "
+                " eff_from_dt, eff_to_dt) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (
                     str(uuid.uuid4()),
                     name,
@@ -287,11 +449,21 @@ def seed_watchlist(n: int = 1500):
                     yob_val,
                     entity_type,
                     random.choice(LIST_SOURCES),
-                    city_data["city"],
+                    city,
                     country,
                     random.choice(SANCTION_TYPES),
                     random.randint(1, 5),
                     ctrp_flag,
+                    wtchlst_entr_id,
+                    addr["flat_or_apt_num"],
+                    addr["house_or_building"],
+                    addr["street"],
+                    addr["district"],
+                    addr["state_or_province"],
+                    addr["postal_code"],
+                    addr_hash,
+                    eff_from,
+                    eff_to,
                 ),
             )
             count += 1
@@ -326,7 +498,18 @@ def seed_customers(n: int = 5000):
             country = city_data["country"]
             country_name = COUNTRY_NAMES.get(country, country)
             city_name = city_data["city"]
-            address = f"{city_name}, {country_name}"
+
+            # Generate granular address fields
+            addr = _gen_address_fields(country, city_name)
+
+            # current_address as a readable summary
+            address = f"{addr['house_or_building']} {addr['street']}, {city_name}, {country_name}"
+
+            addr_hash = _seed_addr_hash(
+                city_name, country,
+                addr["street"], addr["house_or_building"], addr["flat_or_apt_num"],
+                addr["district"], addr["state_or_province"], addr["postal_code"],
+            )
 
             # Some customers have previous addresses
             prev_address = None
@@ -344,8 +527,10 @@ def seed_customers(n: int = 5000):
             cur.execute(
                 "INSERT INTO customers "
                 "(customer_id, name, dob, yob, nationality, current_address, "
-                " previous_address, city, country, address_last_updated, risk_profile) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                " previous_address, city, country, address_last_updated, risk_profile, "
+                " flat_or_apt_num, house_or_building, street, district, "
+                " state_or_province, postal_code, addr_hash) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (
                     str(uuid.uuid4()),
                     name,
@@ -358,6 +543,13 @@ def seed_customers(n: int = 5000):
                     country,
                     addr_updated,
                     random.choice(RISK_PROFILES),
+                    addr["flat_or_apt_num"],
+                    addr["house_or_building"],
+                    addr["street"],
+                    addr["district"],
+                    addr["state_or_province"],
+                    addr["postal_code"],
+                    addr_hash,
                 ),
             )
             count += 1
@@ -463,6 +655,7 @@ def seed_all():
     with get_connection() as conn:
         cur = conn.cursor()
         cur.execute("DELETE FROM historical_cases")
+        cur.execute("DELETE FROM alert_audit_log")
         cur.execute("DELETE FROM alerts")
         conn.commit()
     print("  Schema created. Existing alerts/cases cleared.")

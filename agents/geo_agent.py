@@ -14,6 +14,11 @@ from dataclasses import dataclass, field
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+import config
+from utils.logging_config import get_logger
+
+logger = get_logger(__name__)
+
 from modules.normalization import normalise_address, NormalisedAddress
 from modules.geocoder import Geocoder, GeoCoordinate
 from modules.distance_calc import compute_distance, DistanceResult
@@ -26,6 +31,21 @@ from modules.case_memory import CaseMemory, MemoryResult
 from modules.decision_engine import make_decision, format_decision_report, GeoDecision
 
 MODEL_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "models")
+
+
+def _build_addr(city: str, country: str, street: str = "", building: str = "",
+                district: str = "", postal: str = "") -> str:
+    """Build normalized full address string for similarity computation."""
+    from utils.string_similarity import normalize_text as _nt
+    parts = [p for p in [street, building, district, city, country, postal] if p]
+    return _nt(" ".join(parts))
+
+
+def _build_street_str(street: str = "", building: str = "") -> str:
+    """Build normalized street+building string for street similarity."""
+    from utils.string_similarity import normalize_text as _nt
+    parts = [p for p in [street, building] if p]
+    return _nt(" ".join(parts)) if parts else ""
 
 
 @dataclass
@@ -48,6 +68,16 @@ class OWSAlert:
     rule_family: str = ""
     rule_code: str = ""
     match_score: float = 0.0
+    checked_fields: list[str] = field(default_factory=list)
+    # Street-level address fields
+    customer_street: str = ""
+    customer_building: str = ""
+    customer_district: str = ""
+    customer_postal: str = ""
+    watchlist_street: str = ""
+    watchlist_building: str = ""
+    watchlist_district: str = ""
+    watchlist_postal: str = ""
 
 
 @dataclass
@@ -67,6 +97,8 @@ class PipelineContext:
     # N-06 outputs
     diaspora_prob: float = 0.0
     address_similarity: float = 0.0
+    street_similarity: float = 0.0
+    postal_match: float = 0.0
     feature_vector: list[float] = field(default_factory=list)
     # N-07 outputs
     memory_result: MemoryResult | None = None
@@ -99,6 +131,7 @@ class GeoAgent:
         self.migration = MigrationLookup()
         self.memory = CaseMemory()
         self.model = None
+        self._shap_explainer = None
 
         # Load ML model
         if not model_path:
@@ -126,19 +159,63 @@ class GeoAgent:
         self.memory.load_from_csv()
 
     def _load_model(self, path: str):
-        """Load trained XGBoost model."""
+        """Load trained XGBoost model and initialize SHAP explainer."""
+        self._model_path = path
         if os.path.exists(path):
             try:
                 import joblib
                 self.model = joblib.load(path)
+                self._init_shap_explainer()
             except Exception as e:
-                print(f"  Warning: Could not load model from {path}: {e}")
+                logger.warning("Could not load model from %s: %s", path, e)
                 self.model = None
         else:
-            print(f"  Warning: Model not found at {path}. Run training first.")
+            logger.warning("Model not found at %s. Run training first.", path)
             self.model = None
 
-    def process_alert(self, alert: OWSAlert, verbose: bool = False) -> GeoDecision:
+    def _init_shap_explainer(self):
+        """Initialize SHAP TreeExplainer if shap is installed.
+
+        On Windows, joblib-pickled XGBoost models can trigger a 'null bytes'
+        error when SHAP inspects the booster source. We export the native JSON
+        booster first (using only xgboost, no shap import), then initialise
+        SHAP from that JSON so it never touches the pickle bytes.
+        """
+        # Step 1: export JSON booster independently of the SHAP import.
+        # xgboost is already loaded at this point, so this step cannot
+        # be affected by any SHAP-related null-bytes issue.
+        json_path = os.path.splitext(self._model_path)[0] + ".json"
+        if not os.path.exists(json_path):
+            try:
+                import xgboost as xgb
+                booster_src = (self.model.get_booster()
+                               if hasattr(self.model, "get_booster")
+                               else self.model)
+                booster_src.save_model(json_path)
+                logger.info("Exported XGBoost booster JSON to %s", json_path)
+            except Exception as e:
+                logger.debug("Could not export booster JSON: %s", e)
+
+        # Step 2: initialise SHAP from the JSON booster (never from the pkl).
+        try:
+            import shap
+            import xgboost as xgb
+            if os.path.exists(json_path):
+                booster = xgb.Booster()
+                booster.load_model(json_path)
+                self._shap_explainer = shap.TreeExplainer(booster)
+            else:
+                self._shap_explainer = shap.TreeExplainer(self.model)
+            logger.info("SHAP TreeExplainer initialized successfully")
+        except ImportError:
+            logger.info("shap package not installed, using approximate SHAP")
+            self._shap_explainer = None
+        except Exception as e:
+            logger.warning("Could not initialize SHAP explainer: %s", e)
+            self._shap_explainer = None
+
+    def process_alert(self, alert: OWSAlert, verbose: bool = False,
+                      return_context: bool = False) -> "GeoDecision | tuple[GeoDecision, PipelineContext]":
         """
         Process a single OWS alert through the full pipeline.
 
@@ -183,7 +260,11 @@ class GeoAgent:
 
         # Handle geocoding failures
         if not ctx.customer_coord or not ctx.watchlist_coord:
-            return self._fallback_decision(alert, "Geocoding failed for one or both addresses")
+            decision = self._fallback_decision(alert, "Geocoding failed for one or both addresses")
+            if return_context:
+                ctx.decision = decision
+                return decision, ctx
+            return decision
 
         # N-04: Distance Calculation
         t0 = time.perf_counter()
@@ -227,9 +308,22 @@ class GeoAgent:
         # N-06: Feature Builder
         t0 = time.perf_counter()
         ctx.address_similarity = compute_address_similarity(
-            f"{alert.customer_city}, {alert.customer_country}",
-            f"{alert.watchlist_city}, {alert.watchlist_country}",
+            _build_addr(alert.customer_city, alert.customer_country,
+                        alert.customer_street, alert.customer_building,
+                        alert.customer_district, alert.customer_postal),
+            _build_addr(alert.watchlist_city, alert.watchlist_country,
+                        alert.watchlist_street, alert.watchlist_building,
+                        alert.watchlist_district, alert.watchlist_postal),
         )
+        # Street-level similarity (feature 11)
+        c_st = _build_street_str(alert.customer_street, alert.customer_building)
+        w_st = _build_street_str(alert.watchlist_street, alert.watchlist_building)
+        ctx.street_similarity = compute_address_similarity(c_st, w_st) if (c_st and w_st) else 0.0
+        # Postal match (feature 12)
+        from utils.string_similarity import normalize_text as _nt
+        c_p = _nt(alert.customer_postal or "").replace(" ", "").upper()
+        w_p = _nt(alert.watchlist_postal or "").replace(" ", "").upper()
+        ctx.postal_match = 1.0 if (c_p and w_p and c_p == w_p) else 0.0
         # Build partial vector (hist_fp_similarity placeholder = 0.5)
         ctx.feature_vector = build_feature_vector(
             distance=ctx.distance,
@@ -237,6 +331,8 @@ class GeoAgent:
             diaspora_prob=ctx.diaspora_prob,
             hist_fp_similarity=0.5,  # placeholder, updated by N-07
             address_similarity=ctx.address_similarity,
+            street_similarity=ctx.street_similarity,
+            postal_match=ctx.postal_match,
         )
         ctx.timings["N-06_features"] = (time.perf_counter() - t0) * 1000
 
@@ -244,17 +340,19 @@ class GeoAgent:
             print(f"  N-06 Features ({ctx.timings['N-06_features']:.1f} ms)")
             print(f"    diaspora_prob: {ctx.diaspora_prob:.4f}")
             print(f"    addr_similarity: {ctx.address_similarity:.4f}")
+            print(f"    street_similarity: {ctx.street_similarity:.4f}")
+            print(f"    postal_match: {ctx.postal_match:.4f}")
 
         # N-07: Historical Case Memory
         t0 = time.perf_counter()
-        city_pair_key = "|".join(sorted([
-            ctx.customer_norm.city.lower(),
-            ctx.watchlist_norm.city.lower(),
+        city_pair_key = "::".join(sorted([
+            f"{ctx.customer_norm.city.lower()}|{ctx.customer_norm.country_iso}",
+            f"{ctx.watchlist_norm.city.lower()}|{ctx.watchlist_norm.country_iso}",
         ]))
         ctx.memory_result = self.memory.query(
             feature_vector=ctx.feature_vector,
             city_pair_key=city_pair_key,
-            k=20,
+            k=config.K_NEIGHBORS,
             alert_timestamp=alert.timestamp,
         )
         # Update feature vector with actual hist_fp_similarity
@@ -298,6 +396,8 @@ class GeoAgent:
             customer_country=ctx.customer_norm.country_iso,
             watchlist_city=ctx.watchlist_norm.city,
             watchlist_country=ctx.watchlist_norm.country_iso,
+            rule_code=alert.rule_code,
+            checked_fields=alert.checked_fields or None,
         )
         ctx.timings["N-09_decision"] = (time.perf_counter() - t0) * 1000
         ctx.timings["total"] = (time.perf_counter() - total_start) * 1000
@@ -308,16 +408,35 @@ class GeoAgent:
             print(f"    Action: {ctx.decision.action}")
             print(f"\n  Total pipeline latency: {ctx.timings['total']:.1f} ms")
 
+        if return_context:
+            return ctx.decision, ctx
         return ctx.decision
 
     def _compute_shap(self, ctx: PipelineContext) -> list[float] | None:
-        """Compute SHAP values if model supports it."""
+        """Compute SHAP values using TreeExplainer if available, else approximate."""
+        if self._shap_explainer is not None:
+            try:
+                import numpy as np
+                features_array = np.array([ctx.feature_vector])
+                shap_values = self._shap_explainer.shap_values(features_array)
+                # For binary classifier, shap_values may be a list [class0, class1]
+                if isinstance(shap_values, list):
+                    return shap_values[1][0].tolist()
+                return shap_values[0].tolist()
+            except Exception as e:
+                logger.debug("Real SHAP failed, falling back to approximate: %s", e)
+
+        return self._approximate_shap(ctx)
+
+    def _approximate_shap(self, ctx: PipelineContext) -> list[float] | None:
+        """Fallback: approximate SHAP from feature importances."""
         try:
             importances = self.model.feature_importances_
             shap_approx = []
             for i, (imp, val) in enumerate(zip(importances, ctx.feature_vector)):
                 if FEATURE_NAMES[i] in ("country_match", "city_match", "region_match",
-                                         "ctrp_triggered", "border_proximity", "metro_cluster_match"):
+                                         "ctrp_triggered", "border_proximity", "metro_cluster_match",
+                                         "postal_match"):
                     shap_approx.append(imp * (val - 0.5) * 2)
                 elif FEATURE_NAMES[i] in ("distance_km", "distance_norm"):
                     shap_approx.append(-imp * min(val / 5000, 1.0))
@@ -355,7 +474,7 @@ class GeoAgent:
         return make_decision(
             alert_id=alert.alert_id,
             geo_match_probability=0.5,
-            feature_vector=[0] * 11,
+            feature_vector=[0] * 13,
             customer_city=alert.customer_city,
             customer_country=alert.customer_country,
             watchlist_city=alert.watchlist_city,

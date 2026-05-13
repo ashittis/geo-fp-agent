@@ -4,10 +4,25 @@ Database Query Module
 Parameterised query functions for all tables in geo_screening_system.
 """
 
+import hashlib
+import json
 import uuid
 from datetime import datetime
 
 from .connection import get_cursor
+
+
+def _compute_addr_hash(city: str, country: str, street: str = None,
+                       house_or_building: str = None, flat_or_apt_num: str = None,
+                       district: str = None, state_or_province: str = None,
+                       postal_code: str = None) -> str:
+    """Compute MD5 hash of all address fields. Any field change yields a new hash."""
+    raw = json.dumps(
+        [city, country, street, house_or_building, flat_or_apt_num,
+         district, state_or_province, postal_code],
+        sort_keys=True, default=str
+    )
+    return hashlib.md5(raw.encode()).hexdigest()
 
 
 # ── Customers ──────────────────────────────────────────────────────
@@ -18,7 +33,9 @@ def get_customer(customer_id: str) -> dict | None:
             "SELECT customer_id, name, dob, nationality, current_address, "
             "previous_address, city, country, address_last_updated, risk_profile, "
             "yob, previous_city, previous_country, "
-            "address_change_detected_at, address_change_processed "
+            "address_change_detected_at, address_change_processed, "
+            "flat_or_apt_num, house_or_building, street, district, "
+            "state_or_province, postal_code, addr_hash "
             "FROM customers WHERE customer_id = %s",
             (customer_id,),
         )
@@ -41,18 +58,40 @@ def get_customer(customer_id: str) -> dict | None:
             "previous_country": row[12],
             "address_change_detected_at": row[13],
             "address_change_processed": row[14],
+            "flat_or_apt_num": row[15],
+            "house_or_building": row[16],
+            "street": row[17],
+            "district": row[18],
+            "state_or_province": row[19],
+            "postal_code": row[20],
+            "addr_hash": row[21],
         }
 
 
 def update_customer_address(customer_id: str, new_address: str,
-                            new_city: str, new_country: str) -> dict | None:
+                            new_city: str, new_country: str,
+                            street: str = None, house_or_building: str = None,
+                            flat_or_apt_num: str = None, district: str = None,
+                            state_or_province: str = None,
+                            postal_code: str = None) -> dict | None:
     """Update customer address, storing old address in previous_address.
+    Computes addr_hash from all address fields — any change (including house
+    number) triggers OWS screening via address_change_detected_at.
     Returns the customer record with both old and new address."""
     customer = get_customer(customer_id)
     if not customer:
         return None
 
     old_address = customer["current_address"]
+    old_hash = customer.get("addr_hash")
+
+    new_hash = _compute_addr_hash(
+        new_city, new_country, street, house_or_building,
+        flat_or_apt_num, district, state_or_province, postal_code
+    )
+
+    # Only trigger screening if something actually changed
+    address_changed = (new_hash != old_hash)
 
     with get_cursor() as cur:
         cur.execute(
@@ -63,11 +102,27 @@ def update_customer_address(customer_id: str, new_address: str,
             "current_address = %s, "
             "city = %s, "
             "country = %s, "
+            "street = %s, "
+            "house_or_building = %s, "
+            "flat_or_apt_num = %s, "
+            "district = %s, "
+            "state_or_province = %s, "
+            "postal_code = %s, "
+            "addr_hash = %s, "
             "address_last_updated = NOW(), "
-            "address_change_detected_at = NOW(), "
-            "address_change_processed = FALSE "
+            "address_change_detected_at = CASE WHEN %s THEN NOW() "
+            "    ELSE address_change_detected_at END, "
+            "address_change_processed = CASE WHEN %s THEN FALSE "
+            "    ELSE address_change_processed END "
             "WHERE customer_id = %s",
-            (new_address, new_city, new_country, customer_id),
+            (
+                new_address, new_city, new_country,
+                street, house_or_building, flat_or_apt_num,
+                district, state_or_province, postal_code,
+                new_hash,
+                address_changed, address_changed,
+                customer_id,
+            ),
         )
 
     updated = get_customer(customer_id)
@@ -104,7 +159,9 @@ def get_watchlist_entry(watchlist_id: str) -> dict | None:
     with get_cursor() as cur:
         cur.execute(
             "SELECT watchlist_id, name, aliases, dob, city, country, "
-            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source "
+            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source, "
+            "wtchlst_entr_id, flat_or_apt_num, house_or_building, street, "
+            "district, state_or_province, postal_code, eff_from_dt, eff_to_dt "
             "FROM watchlist WHERE watchlist_id = %s",
             (watchlist_id,),
         )
@@ -124,18 +181,30 @@ def get_watchlist_entry(watchlist_id: str) -> dict | None:
             "yob": row[9],
             "entity_type": row[10],
             "list_source": row[11],
+            "wtchlst_entr_id": row[12],
+            "flat_or_apt_num": row[13],
+            "house_or_building": row[14],
+            "street": row[15],
+            "district": row[16],
+            "state_or_province": row[17],
+            "postal_code": row[18],
+            "eff_from_dt": row[19],
+            "eff_to_dt": row[20],
         }
 
 
 def find_watchlist_matches(name: str) -> list[dict]:
-    """Find watchlist entries matching a customer name (case-insensitive)."""
+    """Find active watchlist entries matching a customer name (case-insensitive)."""
     with get_cursor() as cur:
         cur.execute(
             "SELECT watchlist_id, name, aliases, dob, city, country, "
-            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source "
+            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source, "
+            "street, house_or_building, district, postal_code "
             "FROM watchlist "
-            "WHERE LOWER(name) = LOWER(%s) "
-            "   OR LOWER(%s) = ANY(SELECT LOWER(unnest(aliases)))",
+            "WHERE (LOWER(name) = LOWER(%s) "
+            "   OR LOWER(%s) = ANY(SELECT LOWER(unnest(aliases)))) "
+            "  AND NOW() BETWEEN COALESCE(eff_from_dt, '2000-01-01') "
+            "                AND COALESCE(eff_to_dt, '9999-12-31')",
             (name, name),
         )
         rows = cur.fetchall()
@@ -145,6 +214,8 @@ def find_watchlist_matches(name: str) -> list[dict]:
                 "dob": r[3], "city": r[4], "country": r[5],
                 "sanction_type": r[6], "risk_level": r[7], "ctrp_flag": r[8],
                 "yob": r[9], "entity_type": r[10], "list_source": r[11],
+                "street": r[12] or "", "house_or_building": r[13] or "",
+                "district": r[14] or "", "postal_code": r[15] or "",
             }
             for r in rows
         ]
@@ -323,8 +394,9 @@ def insert_historical_case(
             " distance_km, distance_norm, country_match, city_match, region_match, "
             " diaspora_probability, ctrp_triggered, historical_fp_similarity, "
             " address_similarity, city_pair_key, risk_score, final_decision, "
-            " analyst_label, border_proximity, metro_cluster_match, created_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())",
+            " analyst_label, border_proximity, metro_cluster_match, "
+            " street_similarity, postal_match, created_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())",
             (
                 case_id, alert_id, customer_id, watchlist_id,
                 customer_city, customer_country, watchlist_city, watchlist_country,
@@ -341,8 +413,10 @@ def insert_historical_case(
                 risk_score,
                 final_decision,
                 analyst_label,
-                int(feature_vector[9]) if len(feature_vector) > 9 else 0,  # border_proximity
+                int(feature_vector[9]) if len(feature_vector) > 9 else 0,   # border_proximity
                 int(feature_vector[10]) if len(feature_vector) > 10 else 0,  # metro_cluster_match
+                feature_vector[11] if len(feature_vector) > 11 else 0.0,     # street_similarity
+                feature_vector[12] if len(feature_vector) > 12 else 0.0,     # postal_match
             ),
         )
     return case_id
@@ -359,7 +433,8 @@ def get_historical_cases_for_memory(before_timestamp: datetime = None,
                 "region_match, diaspora_probability, ctrp_triggered, "
                 "historical_fp_similarity, address_similarity, "
                 "city_pair_key, analyst_label, created_at, "
-                "COALESCE(border_proximity, 0), COALESCE(metro_cluster_match, 0) "
+                "COALESCE(border_proximity, 0), COALESCE(metro_cluster_match, 0), "
+                "COALESCE(street_similarity, 0.0), COALESCE(postal_match, 0.0) "
                 "FROM historical_cases "
                 "WHERE analyst_label IS NOT NULL AND created_at < %s "
                 "ORDER BY created_at DESC LIMIT %s",
@@ -371,7 +446,8 @@ def get_historical_cases_for_memory(before_timestamp: datetime = None,
                 "region_match, diaspora_probability, ctrp_triggered, "
                 "historical_fp_similarity, address_similarity, "
                 "city_pair_key, analyst_label, created_at, "
-                "COALESCE(border_proximity, 0), COALESCE(metro_cluster_match, 0) "
+                "COALESCE(border_proximity, 0), COALESCE(metro_cluster_match, 0), "
+                "COALESCE(street_similarity, 0.0), COALESCE(postal_match, 0.0) "
                 "FROM historical_cases "
                 "WHERE analyst_label IS NOT NULL "
                 "ORDER BY created_at DESC LIMIT %s",
@@ -387,6 +463,7 @@ def get_historical_cases_for_memory(before_timestamp: datetime = None,
                 "address_similarity": r[8], "city_pair_key": r[9],
                 "analyst_label": r[10], "created_at": r[11],
                 "border_proximity": r[12], "metro_cluster_match": r[13],
+                "street_similarity": r[14], "postal_match": r[15],
             }
             for r in rows
         ]
@@ -420,7 +497,8 @@ def poll_address_changes(limit: int = 50) -> list[dict]:
         cur.execute(
             "SELECT customer_id, name, dob, nationality, current_address, "
             "previous_address, city, country, address_last_updated, risk_profile, "
-            "yob, previous_city, previous_country, address_change_detected_at "
+            "yob, previous_city, previous_country, address_change_detected_at, "
+            "street, house_or_building, district, postal_code "
             "FROM customers "
             "WHERE address_change_processed = FALSE "
             "  AND address_change_detected_at IS NOT NULL "
@@ -437,6 +515,8 @@ def poll_address_changes(limit: int = 50) -> list[dict]:
                 "address_last_updated": r[8], "risk_profile": r[9],
                 "yob": r[10], "previous_city": r[11], "previous_country": r[12],
                 "address_change_detected_at": r[13],
+                "street": r[14] or "", "house_or_building": r[15] or "",
+                "district": r[16] or "", "postal_code": r[17] or "",
             }
             for r in rows
         ]
@@ -484,12 +564,16 @@ def is_high_risk_country(country_code: str) -> bool:
 # ── Watchlist Bulk Queries (for OWS Engine) ──────────────────────
 
 def get_watchlist_by_country(country: str) -> list[dict]:
-    """Get watchlist entries for a specific country."""
+    """Get active watchlist entries for a specific country."""
     with get_cursor() as cur:
         cur.execute(
             "SELECT watchlist_id, name, aliases, dob, city, country, "
-            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source "
-            "FROM watchlist WHERE UPPER(country) = UPPER(%s)",
+            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source, "
+            "street, house_or_building, district, postal_code "
+            "FROM watchlist "
+            "WHERE UPPER(country) = UPPER(%s) "
+            "  AND NOW() BETWEEN COALESCE(eff_from_dt, '2000-01-01') "
+            "                AND COALESCE(eff_to_dt, '9999-12-31')",
             (country,),
         )
         return [
@@ -498,13 +582,15 @@ def get_watchlist_by_country(country: str) -> list[dict]:
                 "dob": r[3], "city": r[4], "country": r[5],
                 "sanction_type": r[6], "risk_level": r[7], "ctrp_flag": r[8],
                 "yob": r[9], "entity_type": r[10], "list_source": r[11],
+                "street": r[12] or "", "house_or_building": r[13] or "",
+                "district": r[14] or "", "postal_code": r[15] or "",
             }
             for r in cur.fetchall()
         ]
 
 
 def get_watchlist_by_name_fuzzy(name: str) -> list[dict]:
-    """Get watchlist entries with names similar to the given name (ILIKE pre-filter)."""
+    """Get active watchlist entries with names similar to the given name (ILIKE pre-filter)."""
     parts = name.strip().split()
     if not parts:
         return []
@@ -513,10 +599,13 @@ def get_watchlist_by_name_fuzzy(name: str) -> list[dict]:
     with get_cursor() as cur:
         cur.execute(
             "SELECT watchlist_id, name, aliases, dob, city, country, "
-            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source "
+            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source, "
+            "street, house_or_building, district, postal_code "
             "FROM watchlist "
-            "WHERE name ILIKE %s "
-            "   OR EXISTS (SELECT 1 FROM unnest(aliases) a WHERE a ILIKE %s)",
+            "WHERE (name ILIKE %s "
+            "   OR EXISTS (SELECT 1 FROM unnest(aliases) a WHERE a ILIKE %s)) "
+            "  AND NOW() BETWEEN COALESCE(eff_from_dt, '2000-01-01') "
+            "                AND COALESCE(eff_to_dt, '9999-12-31')",
             (f"%{search_term}%", f"%{search_term}%"),
         )
         return [
@@ -525,18 +614,24 @@ def get_watchlist_by_name_fuzzy(name: str) -> list[dict]:
                 "dob": r[3], "city": r[4], "country": r[5],
                 "sanction_type": r[6], "risk_level": r[7], "ctrp_flag": r[8],
                 "yob": r[9], "entity_type": r[10], "list_source": r[11],
+                "street": r[12] or "", "house_or_building": r[13] or "",
+                "district": r[14] or "", "postal_code": r[15] or "",
             }
             for r in cur.fetchall()
         ]
 
 
 def get_all_watchlist_entries() -> list[dict]:
-    """Load all watchlist entries (for OWS engine initialization)."""
+    """Load all active watchlist entries (for OWS engine initialization).
+    Excludes expired entries (eff_to_dt in the past)."""
     with get_cursor() as cur:
         cur.execute(
             "SELECT watchlist_id, name, aliases, dob, city, country, "
-            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source "
-            "FROM watchlist"
+            "sanction_type, risk_level, ctrp_flag, yob, entity_type, list_source, "
+            "street, house_or_building, district, postal_code "
+            "FROM watchlist "
+            "WHERE NOW() BETWEEN COALESCE(eff_from_dt, '2000-01-01') "
+            "                AND COALESCE(eff_to_dt, '9999-12-31')"
         )
         return [
             {
@@ -544,6 +639,106 @@ def get_all_watchlist_entries() -> list[dict]:
                 "dob": r[3], "city": r[4], "country": r[5],
                 "sanction_type": r[6], "risk_level": r[7], "ctrp_flag": r[8],
                 "yob": r[9], "entity_type": r[10], "list_source": r[11],
+                "street": r[12] or "", "house_or_building": r[13] or "",
+                "district": r[14] or "", "postal_code": r[15] or "",
             }
             for r in cur.fetchall()
         ]
+
+
+# ── Analyst Feedback ─────────────────────────────────────────────
+
+def get_pending_review_cases(limit: int = 50) -> list[dict]:
+    """Get historical cases with REVIEW decision that lack analyst labels."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT hc.case_id, hc.alert_id, hc.customer_id, hc.watchlist_id, "
+            "hc.customer_city, hc.customer_country, hc.watchlist_city, hc.watchlist_country, "
+            "hc.risk_score, hc.final_decision, hc.created_at "
+            "FROM historical_cases hc "
+            "WHERE hc.analyst_label IS NULL AND hc.final_decision = 'UNCERTAIN' "
+            "ORDER BY hc.created_at DESC LIMIT %s",
+            (limit,),
+        )
+        return [
+            {
+                "case_id": str(r[0]), "alert_id": str(r[1]),
+                "customer_id": str(r[2]), "watchlist_id": str(r[3]),
+                "customer_city": r[4], "customer_country": r[5],
+                "watchlist_city": r[6], "watchlist_country": r[7],
+                "risk_score": r[8], "final_decision": r[9],
+                "created_at": str(r[10]) if r[10] else "",
+            }
+            for r in cur.fetchall()
+        ]
+
+
+def update_case_label(case_id: str, analyst_label: int, feedback: str = "") -> bool:
+    """Set the analyst label on a historical case. Returns True if updated."""
+    with get_cursor() as cur:
+        cur.execute(
+            "UPDATE historical_cases SET analyst_label = %s "
+            "WHERE case_id = %s AND analyst_label IS NULL",
+            (analyst_label, case_id),
+        )
+        return cur.rowcount > 0
+
+
+def record_status_transition(alert_id: str, old_status: str, new_status: str,
+                              actor: str = "SYSTEM", reason: str = "") -> None:
+    """Record an alert status change in the audit log."""
+    with get_cursor() as cur:
+        cur.execute(
+            "INSERT INTO alert_audit_log (alert_id, old_status, new_status, actor, reason) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (alert_id, old_status, new_status, actor, reason),
+        )
+
+
+def get_suppression_rate() -> dict:
+    """Get alert suppression/escalation/review rates."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT status, COUNT(*) FROM alerts GROUP BY status"
+        )
+        counts = {r[0]: r[1] for r in cur.fetchall()}
+        total = sum(counts.values()) or 1
+        return {
+            "total_alerts": sum(counts.values()),
+            "suppressed": counts.get("SUPPRESSED", 0),
+            "review": counts.get("REVIEW", 0),
+            "escalated": counts.get("ESCALATED", 0),
+            "new": counts.get("NEW", 0),
+            "suppression_rate": counts.get("SUPPRESSED", 0) / total,
+            "escalation_rate": counts.get("ESCALATED", 0) / total,
+        }
+
+
+def get_rule_distribution() -> list[dict]:
+    """Get alert counts by OWS rule code."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT COALESCE(rule_code, 'UNKNOWN'), COUNT(*) "
+            "FROM alerts GROUP BY rule_code ORDER BY COUNT(*) DESC"
+        )
+        return [{"rule_code": r[0], "count": r[1]} for r in cur.fetchall()]
+
+
+def get_review_stats() -> dict:
+    """Get summary statistics for review cases."""
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT "
+            "  COUNT(*) FILTER (WHERE analyst_label IS NULL AND final_decision = 'UNCERTAIN') AS pending, "
+            "  COUNT(*) FILTER (WHERE analyst_label = 0) AS labelled_fp, "
+            "  COUNT(*) FILTER (WHERE analyst_label = 1) AS labelled_tp, "
+            "  COUNT(*) AS total "
+            "FROM historical_cases"
+        )
+        r = cur.fetchone()
+        return {
+            "pending_reviews": r[0],
+            "labelled_fp": r[1],
+            "labelled_tp": r[2],
+            "total_cases": r[3],
+        }

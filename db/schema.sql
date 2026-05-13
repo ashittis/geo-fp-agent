@@ -116,7 +116,43 @@ CREATE TABLE IF NOT EXISTS country_risk (
     list_source VARCHAR(50)
 );
 
+-- 9. Alert audit log — tracks status transitions
+CREATE TABLE IF NOT EXISTS alert_audit_log (
+    id SERIAL PRIMARY KEY,
+    alert_id UUID REFERENCES alerts(alert_id),
+    old_status TEXT,
+    new_status TEXT,
+    actor TEXT DEFAULT 'SYSTEM',
+    reason TEXT,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+
+-- ── Additive schema migrations ──────────────────────────────────────────────
+-- Granular address fields for customers
+ALTER TABLE customers
+  ADD COLUMN IF NOT EXISTS flat_or_apt_num   VARCHAR(100),
+  ADD COLUMN IF NOT EXISTS house_or_building VARCHAR(100),
+  ADD COLUMN IF NOT EXISTS street            VARCHAR(500),
+  ADD COLUMN IF NOT EXISTS district          VARCHAR(200),
+  ADD COLUMN IF NOT EXISTS state_or_province VARCHAR(200),
+  ADD COLUMN IF NOT EXISTS postal_code       VARCHAR(50),
+  ADD COLUMN IF NOT EXISTS addr_hash         VARCHAR(64);
+
+-- Granular address fields + effectiveness dates for watchlist
+ALTER TABLE watchlist
+  ADD COLUMN IF NOT EXISTS wtchlst_entr_id   VARCHAR(50),
+  ADD COLUMN IF NOT EXISTS flat_or_apt_num   VARCHAR(100),
+  ADD COLUMN IF NOT EXISTS house_or_building VARCHAR(100),
+  ADD COLUMN IF NOT EXISTS street            VARCHAR(500),
+  ADD COLUMN IF NOT EXISTS district          VARCHAR(200),
+  ADD COLUMN IF NOT EXISTS state_or_province VARCHAR(200),
+  ADD COLUMN IF NOT EXISTS postal_code       VARCHAR(50),
+  ADD COLUMN IF NOT EXISTS addr_hash         VARCHAR(64),
+  ADD COLUMN IF NOT EXISTS eff_from_dt       TIMESTAMP DEFAULT '2024-01-01 00:00:00',
+  ADD COLUMN IF NOT EXISTS eff_to_dt         TIMESTAMP DEFAULT '9999-12-31 00:00:00';
+
 -- Indexes for query performance
+CREATE INDEX IF NOT EXISTS idx_audit_alert ON alert_audit_log(alert_id);
 CREATE INDEX IF NOT EXISTS idx_alerts_status ON alerts(status);
 CREATE INDEX IF NOT EXISTS idx_alerts_customer ON alerts(customer_id);
 CREATE INDEX IF NOT EXISTS idx_historical_city_pair ON historical_cases(city_pair_key);
@@ -130,3 +166,10 @@ CREATE INDEX IF NOT EXISTS idx_customers_address_change ON customers(address_cha
 CREATE INDEX IF NOT EXISTS idx_alerts_rule_code ON alerts(rule_code);
 CREATE INDEX IF NOT EXISTS idx_watchlist_country ON watchlist(country);
 CREATE INDEX IF NOT EXISTS idx_watchlist_city ON watchlist(city);
+CREATE INDEX IF NOT EXISTS idx_watchlist_effectiveness ON watchlist(eff_from_dt, eff_to_dt);
+CREATE INDEX IF NOT EXISTS idx_watchlist_entr_id ON watchlist(wtchlst_entr_id);
+
+-- 13D feature vector expansion: add street_similarity and postal_match to historical_cases
+ALTER TABLE historical_cases
+  ADD COLUMN IF NOT EXISTS street_similarity FLOAT DEFAULT 0.0,
+  ADD COLUMN IF NOT EXISTS postal_match      FLOAT DEFAULT 0.0;

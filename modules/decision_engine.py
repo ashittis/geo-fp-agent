@@ -5,7 +5,7 @@ Three-tier threshold policy with SHAP explainability and audit trail.
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 @dataclass
@@ -23,18 +23,20 @@ class GeoDecision:
 
     def __post_init__(self):
         if not self.timestamp:
-            self.timestamp = datetime.utcnow().isoformat()
+            self.timestamp = datetime.now(timezone.utc).isoformat()
 
 
-# Thresholds per claude.md section 7
-SUPPRESS_THRESHOLD = 0.30
-ESCALATE_THRESHOLD = 0.60
+import config
+
+SUPPRESS_THRESHOLD = config.SUPPRESS_THRESHOLD
+ESCALATE_THRESHOLD = config.ESCALATE_THRESHOLD
 
 FEATURE_NAMES_FOR_SHAP = [
     "distance_km", "distance_norm", "country_match", "city_match",
     "region_match", "diaspora_probability", "ctrp_triggered",
     "historical_fp_similarity", "address_similarity",
     "border_proximity", "metro_cluster_match",
+    "street_similarity", "postal_match",
 ]
 
 
@@ -47,6 +49,8 @@ def make_decision(
     customer_country: str = "",
     watchlist_city: str = "",
     watchlist_country: str = "",
+    rule_code: str = "",
+    checked_fields: list[str] | None = None,
 ) -> GeoDecision:
     """
     Apply three-tier threshold policy and generate decision.
@@ -82,6 +86,8 @@ def make_decision(
         customer_city, customer_country,
         watchlist_city, watchlist_country,
         feature_vector,
+        rule_code=rule_code,
+        checked_fields=checked_fields,
     )
 
     return GeoDecision(
@@ -114,6 +120,8 @@ def _approximate_shap(feature_vector: list[float]) -> dict[str, float]:
     addr_sim = feature_vector[8]
     border_prox = feature_vector[9]
     metro_match = feature_vector[10]
+    street_sim = feature_vector[11] if len(feature_vector) > 11 else 0.0
+    postal = feature_vector[12] if len(feature_vector) > 12 else 0.0
 
     # Distance: large = toward FP (negative contribution to match prob)
     dist_contrib = -min(dist_km / 2000, 1.0) * 0.8
@@ -130,6 +138,8 @@ def _approximate_shap(feature_vector: list[float]) -> dict[str, float]:
         "address_similarity": round((addr_sim - 0.5) * 0.3, 4),
         "border_proximity": round(border_prox * 0.6, 4),
         "metro_cluster_match": round(metro_match * 0.7, 4),
+        "street_similarity": round((street_sim - 0.5) * 0.5, 4),
+        "postal_match": round(postal * 0.6, 4),
     }
 
 
@@ -138,6 +148,8 @@ def _generate_explanation(
     cust_city: str, cust_country: str,
     watch_city: str, watch_country: str,
     features: list[float],
+    rule_code: str = "",
+    checked_fields: list[str] | None = None,
 ) -> str:
     """Generate human-readable explanation for audit trail."""
     dist_km = features[0] if len(features) > 0 else 0
@@ -148,6 +160,12 @@ def _generate_explanation(
     top_factors = [f"{name} ({val:+.2f})" for name, val in sorted_shap[:4]]
 
     parts = []
+
+    # Prepend OWS rule context if available
+    if rule_code:
+        fields_str = ", ".join(checked_fields) if checked_fields else "unknown fields"
+        parts.append(f"Alert triggered by OWS rule {rule_code} (checks {fields_str}).")
+
     if signal == "GEO_MISMATCH":
         parts.append(f"Geographic mismatch detected.")
         if cust_country != watch_country and cust_country and watch_country:

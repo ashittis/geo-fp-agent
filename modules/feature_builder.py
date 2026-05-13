@@ -7,8 +7,8 @@ diaspora lookup, and address similarity computation.
 Phase 1: Migration data loaded from PostgreSQL.
 """
 
-import re
-from collections import Counter
+from utils.string_similarity import levenshtein
+import config
 
 from .geo_rules import RuleSignals
 from .distance_calc import DistanceResult
@@ -26,6 +26,8 @@ FEATURE_NAMES = [
     "address_similarity",
     "border_proximity",
     "metro_cluster_match",
+    "street_similarity",    # index 11 — fuzzy match of street+building strings
+    "postal_match",         # index 12 — exact match of normalised postal codes
 ]
 
 
@@ -68,17 +70,16 @@ class MigrationLookup:
 def compute_address_similarity(addr1: str, addr2: str) -> float:
     """
     Token-level similarity blending TF-IDF cosine and normalised Levenshtein.
-
-    Formula: 0.7 * tfidf_cosine + 0.3 * (1 - normalised_levenshtein)
     """
-    # Simplified TF-IDF cosine using token overlap
-    tokens1 = set(re.findall(r'\w+', addr1.lower()))
-    tokens2 = set(re.findall(r'\w+', addr2.lower()))
+    from utils.string_similarity import tokenize
+
+    tokens1 = tokenize(addr1)
+    tokens2 = tokenize(addr2)
 
     if not tokens1 or not tokens2:
         return 0.0
 
-    # Token-based cosine similarity (bag of words)
+    from collections import Counter
     all_tokens = tokens1 | tokens2
     vec1 = Counter({t: 1 for t in tokens1})
     vec2 = Counter({t: 1 for t in tokens2})
@@ -89,33 +90,12 @@ def compute_address_similarity(addr1: str, addr2: str) -> float:
 
     tfidf_cosine = dot / (mag1 * mag2) if (mag1 * mag2) > 0 else 0.0
 
-    # Normalised Levenshtein distance
     s1, s2 = addr1.lower(), addr2.lower()
-    lev = _levenshtein(s1, s2)
+    lev = levenshtein(s1, s2)
     max_len = max(len(s1), len(s2), 1)
     norm_lev = lev / max_len
 
-    return 0.7 * tfidf_cosine + 0.3 * (1.0 - norm_lev)
-
-
-def _levenshtein(s1: str, s2: str) -> int:
-    """Compute Levenshtein edit distance between two strings."""
-    if len(s1) < len(s2):
-        return _levenshtein(s2, s1)
-    if len(s2) == 0:
-        return len(s1)
-
-    prev_row = list(range(len(s2) + 1))
-    for i, c1 in enumerate(s1):
-        curr_row = [i + 1]
-        for j, c2 in enumerate(s2):
-            insertions = prev_row[j + 1] + 1
-            deletions = curr_row[j] + 1
-            substitutions = prev_row[j] + (c1 != c2)
-            curr_row.append(min(insertions, deletions, substitutions))
-        prev_row = curr_row
-
-    return prev_row[-1]
+    return config.ADDRESS_SIM_TFIDF_WEIGHT * tfidf_cosine + config.ADDRESS_SIM_LEV_WEIGHT * (1.0 - norm_lev)
 
 
 def build_feature_vector(
@@ -124,11 +104,15 @@ def build_feature_vector(
     diaspora_prob: float,
     hist_fp_similarity: float,
     address_similarity: float,
+    street_similarity: float = 0.0,
+    postal_match: float = 0.0,
 ) -> list[float]:
     """
-    Assemble the 11-dimensional feature vector.
+    Assemble the 13-dimensional feature vector.
 
     Order matches FEATURE_NAMES constant.
+    street_similarity and postal_match default to 0.0 so callers without
+    street data still work — backward compatible.
     """
     return [
         distance.distance_km,
@@ -142,4 +126,6 @@ def build_feature_vector(
         address_similarity,
         float(signals.border_proximity),
         float(signals.metro_cluster_match),
+        street_similarity,
+        postal_match,
     ]

@@ -12,6 +12,8 @@ from datetime import datetime
 
 import numpy as np
 
+import config
+
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
@@ -63,6 +65,8 @@ class CaseMemory:
                 float(row["address_similarity"]),
                 float(row.get("border_proximity", 0)),
                 float(row.get("metro_cluster_match", 0)),
+                float(row.get("street_similarity", 0.0)),
+                float(row.get("postal_match", 0.0)),
             ])
             self._vectors.append(vec)
             self._labels.append(int(row["analyst_label"]))
@@ -92,6 +96,8 @@ class CaseMemory:
                     float(row["address_similarity"]),
                     float(row.get("border_proximity", 0)),
                     float(row.get("metro_cluster_match", 0)),
+                    float(row.get("street_similarity", 0.0)),
+                    float(row.get("postal_match", 0.0)),
                 ])
                 self._vectors.append(vec)
                 self._labels.append(int(row["label"]))
@@ -169,8 +175,7 @@ class CaseMemory:
 
         if pair_labels:
             pair_fp_ratio = sum(1 for l in pair_labels if l == 0) / len(pair_labels)
-            # Combined: 0.6 * vector + 0.4 * pair
-            combined = 0.6 * vector_fp_ratio + 0.4 * pair_fp_ratio
+            combined = config.MEMORY_VECTOR_WEIGHT * vector_fp_ratio + config.MEMORY_PAIR_WEIGHT * pair_fp_ratio
             strategy = "dual"
         else:
             pair_fp_ratio = 0.0

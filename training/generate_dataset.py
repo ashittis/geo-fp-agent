@@ -23,6 +23,7 @@ from modules.feature_builder import (
     MigrationLookup, compute_address_similarity, build_feature_vector,
     FEATURE_NAMES,
 )
+from utils.string_similarity import normalize_text as _nt
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
@@ -102,6 +103,22 @@ CITIES = {
     "NP": ["Kathmandu"],
     "CL": ["Santiago"],
 }
+
+
+def _street_sim(street1: str, street2: str) -> float:
+    """Compute street similarity after normalization. Returns 0.0 if either is empty."""
+    s1 = _nt(street1) if street1 else ""
+    s2 = _nt(street2) if street2 else ""
+    if not s1 or not s2:
+        return 0.0
+    return compute_address_similarity(s1, s2)
+
+
+def _postal_match(p1: str, p2: str) -> float:
+    """Returns 1.0 if both non-empty and match after normalization."""
+    c1 = _nt(p1 or "").replace(" ", "").upper()
+    c2 = _nt(p2 or "").replace(" ", "").upper()
+    return 1.0 if (c1 and c2 and c1 == c2) else 0.0
 
 
 def _pick_name(region: str) -> str:
@@ -328,6 +345,186 @@ def generate_dataset(n_samples: int = 1200, seed: int = 42):
         ))
         alert_id += 1
 
+    # --- OBFUSCATED TRUE MATCHES (~additional 200 samples) ---
+    # These are the same true matches as above but with city/name inputs that
+    # have been deliberately obfuscated.  After normalize_text() is applied
+    # by compute_address_similarity() and name_similarity() the features will
+    # resolve to the same values as a clean true match (label=1).
+    #
+    # We pass the OBFUSCATED string as cust_city so the address_similarity
+    # feature is computed from obfuscated vs canonical — exactly what happens
+    # at runtime when a screener types "L i s b o n" into the customer record.
+
+    def _inter_char(s: str) -> str:
+        """Insert a space between every character: 'salem' → 's a l e m'."""
+        return " ".join(s)
+
+    def _diacritic_add(city: str, country: str) -> tuple[str, str]:
+        """Return a diacritic/locale variant of the city if one is known."""
+        _variants = {
+            ("Munich", "DE"): ("München", "DE"),
+            ("Cologne", "DE"): ("Köln", "DE"),
+            ("Zurich", "CH"): ("Zürich", "CH"),
+            ("Lisbon", "PT"): ("Lisboa", "PT"),
+            ("Moscow", "RU"): ("Moskva", "RU"),
+            ("Copenhagen", "DK"): ("København", "DK"),
+            ("Brussels", "BE"): ("Bruxelles", "BE"),
+            ("Geneva", "CH"): ("Genève", "CH"),
+            ("Vienna", "AT"): ("Wien", "AT"),
+            ("Prague", "CZ"): ("Praha", "CZ"),
+        }
+        return _variants.get((city, country), (city, country))
+
+    # Obfuscation scenario 1: inter-character spaces on city name
+    obf_city_pairs = [
+        ("Lisbon", "PT"), ("Tehran", "IR"), ("Riyadh", "SA"),
+        ("Kabul", "AF"), ("Damascus", "SY"), ("Baghdad", "IQ"),
+        ("Mumbai", "IN"), ("Beijing", "CN"), ("Moscow", "RU"),
+        ("London", "GB"), ("Berlin", "DE"), ("Cairo", "EG"),
+    ]
+    for _ in range(80):
+        pair = random.choice(obf_city_pairs)
+        clean_city, country = pair
+        obf_city = _inter_char(clean_city.lower())  # "L i s b o n"
+        coord = geocoder.geocode(clean_city, country)
+        if not coord:
+            continue
+        name = _pick_name(coord.region)
+        records.append(_make_record(
+            alert_id, name, obf_city, country, name, clean_city, country,
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=1,
+        ))
+        alert_id += 1
+
+    # Obfuscation scenario 2: diacritic / locale name variants
+    for _ in range(50):
+        base_pair = random.choice(list(_diacritic_add.__closure__[0].cell_contents.keys())
+                                  if False else [
+            ("Munich", "DE"), ("Lisbon", "PT"), ("Zurich", "CH"),
+            ("Cologne", "DE"), ("Moscow", "RU"), ("Vienna", "AT"),
+        ])
+        clean_city, country = base_pair
+        obf_city, _ = _diacritic_add(clean_city, country)
+        coord = geocoder.geocode(clean_city, country)
+        if not coord:
+            continue
+        name = _pick_name(coord.region)
+        records.append(_make_record(
+            alert_id, name, obf_city, country, name, clean_city, country,
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=1,
+        ))
+        alert_id += 1
+
+    # Obfuscation scenario 3: historical city aliases (customer uses old name)
+    historical_pairs = [
+        ("Madras", "IN", "Chennai", "IN"),
+        ("Bombay", "IN", "Mumbai", "IN"),
+        ("Calcutta", "IN", "Kolkata", "IN"),
+        ("Rangoon", "MM", "Yangon", "MM"),
+        ("Dacca", "BD", "Dhaka", "BD"),
+        ("Peking", "CN", "Beijing", "CN"),
+        ("Saigon", "VN", "Ho Chi Minh City", "VN"),
+        ("Jiddah", "SA", "Jeddah", "SA"),
+        ("Teheran", "IR", "Tehran", "IR"),
+    ]
+    for _ in range(50):
+        pair = random.choice(historical_pairs)
+        obf_city, obf_country, clean_city, clean_country = pair
+        coord = geocoder.geocode(clean_city, clean_country)
+        if not coord:
+            continue
+        name = _pick_name(coord.region)
+        records.append(_make_record(
+            alert_id, name, obf_city, obf_country, name, clean_city, clean_country,
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=1,
+        ))
+        alert_id += 1
+
+    # Obfuscation scenario 4: phonetic name variants
+    # Customer name is a known variant; watchlist has canonical form.
+    # The city is the same (same-city true match).
+    phonetic_name_pairs = [
+        ("Mohammed Al-Rashid", "Muhammad Al-Rashid"),
+        ("Aisha Malik", "Ayesha Malik"),
+        ("Youssef Ibrahim", "Yusuf Ibrahim"),
+        ("Ebrahim Hassan", "Ibrahim Hassan"),
+        ("Abdel Rahman", "Abdul Rahman"),
+        ("Mohammed Ali", "Muhammad Ali"),
+        ("Fatema Begum", "Fatima Begum"),
+        ("Osama Bin Laden", "Usama Bin Laden"),
+    ]
+    for _ in range(50):
+        name_pair = random.choice(phonetic_name_pairs)
+        obf_name, clean_name = name_pair
+        country = random.choice(["SA", "AE", "IQ", "SY", "AF", "IR", "IN", "PK"])
+        city = _pick_city(country)
+        coord = geocoder.geocode(city, country)
+        if not coord:
+            continue
+        records.append(_make_record(
+            alert_id, obf_name, city, country, clean_name, city, country,
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=1,
+        ))
+        alert_id += 1
+
+    # Obfuscation scenario 5: cardinal number street names (true matches)
+    # "11 Ram Street" == "Eleven Ram Street" after normalize_text() cardinal expansion.
+    street_true_pairs = [
+        ("Mumbai",   "IN", "11 Ram Street",        "Eleven Ram Street",     "400001", "400001"),
+        ("Mumbai",   "IN", "1 1  r a m  s t r",   "11 Ram Street",         "4 0 0 0 0 1", "400001"),
+        ("Delhi",    "IN", "3 MG Road",             "Three MG Road",         "110001", "110001"),
+        ("Kolkata",  "IN", "5 Park Street",         "Five Park Street",      "700016", "700016"),
+        ("London",   "GB", "12 Baker Street",       "Twelve Baker Street",   "W1U6TN", "W1U6TN"),
+        ("Berlin",   "DE", "7 Unter den Linden",    "Seven Unter den Linden","10117",  "10117"),
+        ("Paris",    "FR", "14 Rue de la Paix",     "Fourteen Rue de la Paix","75001", "75001"),
+        ("Dubai",    "AE", "2 Sheikh Zayed Road",   "Two Sheikh Zayed Road", "",       ""),
+        ("New York", "US", "9 West 42nd",           "Nine West 42nd",        "10036",  "10036"),
+        ("Toronto",  "CA", "20 Bay Street",         "Twenty Bay Street",     "M5J2N8", "M5J2N8"),
+    ]
+    for _ in range(60):
+        entry = random.choice(street_true_pairs)
+        city, country, cust_street, watch_street, cust_postal, watch_postal = entry
+        coord = geocoder.geocode(city, country)
+        if not coord:
+            continue
+        name = _pick_name(coord.region)
+        records.append(_make_record(
+            alert_id, name, city, country, name, city, country,
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=1,
+            cust_street=cust_street, watch_street=watch_street,
+            cust_postal=cust_postal, watch_postal=watch_postal,
+        ))
+        alert_id += 1
+
+    # Obfuscation scenario 6: different streets — true FPs (same city, different street, label=0)
+    # These ensure the model learns that street mismatch reduces match confidence.
+    street_fp_pairs = [
+        ("Mumbai",  "IN", "11 Ram Street",   "22 Church Road",    "400001", "400002"),
+        ("Delhi",   "IN", "5 Park Avenue",   "17 Gandhi Nagar",   "110001", "110085"),
+        ("London",  "GB", "12 Baker Street", "45 Oxford Street",  "W1U6TN", "W1D1BS"),
+        ("Kolkata", "IN", "88 Commercial Rd","3 Gariahat Road",   "700073", "700019"),
+    ]
+    for _ in range(30):
+        entry = random.choice(street_fp_pairs)
+        city, country, cust_street, watch_street, cust_postal, watch_postal = entry
+        coord = geocoder.geocode(city, country)
+        if not coord:
+            continue
+        name = _pick_name(coord.region)
+        records.append(_make_record(
+            alert_id, name, city, country, name, city, country,
+            dob_match=1, geocoder=geocoder, rule_engine=rule_engine,
+            migration=migration, label=0,
+            cust_street=cust_street, watch_street=watch_street,
+            cust_postal=cust_postal, watch_postal=watch_postal,
+        ))
+        alert_id += 1
+
     random.shuffle(records)
     return records
 
@@ -335,6 +532,8 @@ def generate_dataset(n_samples: int = 1200, seed: int = 42):
 def _make_record(
     alert_id, name, cust_city, cust_country, watch_name, watch_city, watch_country,
     dob_match, geocoder, rule_engine, migration, label,
+    cust_street: str = "", watch_street: str = "",
+    cust_postal: str = "", watch_postal: str = "",
 ):
     """Build a complete record with all computed features."""
     # Normalise
@@ -359,7 +558,8 @@ def _make_record(
             "diaspora_probability": 0.01, "ctrp_triggered": 0,
             "historical_fp_similarity": 0.5, "address_similarity": 0.05,
             "border_proximity": 0, "metro_cluster_match": 0,
-            "city_pair_key": f"{min(cust_city, watch_city)}|{max(cust_city, watch_city)}",
+            "street_similarity": 0.0, "postal_match": 0.0,
+            "city_pair_key": "::".join(sorted([f"{cust_city.lower()}|{cust_country}", f"{watch_city.lower()}|{watch_country}"])),
             "label": label,
         }
 
@@ -385,15 +585,25 @@ def _make_record(
         address_suppression=cust_norm.suppression_flag,
     )
 
-    # Address similarity
+    # Address similarity (full: street + city + country + postal)
     addr_sim = compute_address_similarity(
-        f"{cust_city}, {cust_country}", f"{watch_city}, {watch_country}"
+        _nt(" ".join(p for p in [cust_street, cust_city, cust_country, cust_postal] if p)),
+        _nt(" ".join(p for p in [watch_street, watch_city, watch_country, watch_postal] if p)),
     )
+
+    # Street similarity (feature 11)
+    street_sim = _street_sim(cust_street, watch_street)
+
+    # Postal match (feature 12)
+    post_match = _postal_match(cust_postal, watch_postal)
 
     # Historical FP similarity placeholder (will be computed after memory is built)
     hist_fp = random.uniform(0.3, 0.9) if label == 0 else random.uniform(0.1, 0.5)
 
-    city_pair_key = "|".join(sorted([cust_norm.city.lower(), watch_norm.city.lower()]))
+    city_pair_key = "::".join(sorted([
+        f"{cust_norm.city.lower()}|{cust_norm.country_iso}",
+        f"{watch_norm.city.lower()}|{watch_norm.country_iso}",
+    ]))
 
     return {
         "alert_id": f"GEO-{alert_id:06d}",
@@ -413,6 +623,8 @@ def _make_record(
         "address_similarity": round(addr_sim, 4),
         "border_proximity": signals.border_proximity,
         "metro_cluster_match": signals.metro_cluster_match,
+        "street_similarity": round(street_sim, 4),
+        "postal_match": post_match,
         "city_pair_key": city_pair_key,
         "label": label,
     }

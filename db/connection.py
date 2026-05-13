@@ -11,6 +11,10 @@ from psycopg2 import pool
 from contextlib import contextmanager
 from dotenv import load_dotenv
 
+from utils.logging_config import get_logger
+
+logger = get_logger(__name__)
+
 # Load environment variables from the .env file
 load_dotenv()
 
@@ -123,5 +127,5 @@ def test_connection() -> bool:
             cur.execute("SELECT 1")
             return cur.fetchone()[0] == 1
     except Exception as e:
-        print(f"Database connection failed: {e}")
+        logger.error("Database connection failed: %s", e)
         return False

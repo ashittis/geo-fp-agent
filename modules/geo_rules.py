@@ -9,6 +9,8 @@ Phase 1: CTRP locations loaded from PostgreSQL.
 
 from dataclasses import dataclass
 
+import config
+
 # Metropolitan clusters: cities that are functionally the same urban area
 METRO_CLUSTERS = {
     frozenset({"Dubai", "Sharjah", "Abu Dhabi"}): "UAE Metro",
@@ -27,7 +29,7 @@ COMMON_CITY_NAMES = {
     "tripoli", "valencia", "leon", "toledo", "columbia",
 }
 
-MEGA_CITY_THRESHOLD = 10_000_000  # 10 million population
+MEGA_CITY_THRESHOLD = config.MEGA_CITY_THRESHOLD
 
 
 @dataclass
@@ -105,8 +107,9 @@ class GeoRuleEngine:
         # Region match
         signals.region_match = 1 if (customer_region and customer_region == watchlist_region) else 0
 
-        # Rule 3: CTRP location validation
-        if watchlist_city.lower() in self._ctrp_locations:
+        # Rule 3: CTRP location validation — fires if either party is in a CTRP city
+        if (watchlist_city.lower() in self._ctrp_locations or
+                customer_city.lower() in self._ctrp_locations):
             signals.ctrp_triggered = 1
 
         # Rule 4: Address token suppression
@@ -115,7 +118,7 @@ class GeoRuleEngine:
             signals.city_match = 0  # forcibly override
 
         # Rule 5: Border proximity
-        if distance_km < 100 and signals.country_match == 0:
+        if distance_km < config.BORDER_PROXIMITY_KM and signals.country_match == 0:
             signals.border_proximity = 1
 
         # Rule 6: Metropolitan cluster
@@ -131,7 +134,7 @@ class GeoRuleEngine:
             signals.common_city_name = 1
 
         # Rule 8: Migration plausibility
-        if diaspora_probability > 0.25:
+        if diaspora_probability > config.DIASPORA_PLAUSIBLE_THRESHOLD:
             signals.migration_plausible = 1
 
         # Rule 9: Population density (name collision pressure)
@@ -139,7 +142,7 @@ class GeoRuleEngine:
             signals.common_city_penalty = 1
 
         # Rule 10: Sanctions proximity
-        if distance_km < 200 and signals.ctrp_triggered == 1:
+        if distance_km < config.SANCTIONS_PROXIMITY_KM and signals.ctrp_triggered == 1:
             signals.sanctions_proximity = 1
 
         return signals

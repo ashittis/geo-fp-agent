@@ -11,57 +11,12 @@ This mirrors real OWS behavior where the L1 analyst only knows the rule code
 and what fields the rule inspects, but not which one triggered it.
 """
 
-import re
-from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 
-from .models import OWSMatchResult
-
-
-# ── Name Similarity ──────────────────────────────────────────────
-
-def _tokenize(text: str) -> set[str]:
-    return set(re.findall(r'\w+', text.lower()))
-
-
-def _name_similarity(name1: str, name2: str) -> float:
-    """Compute name similarity using token overlap cosine + normalised edit distance."""
-    tokens1 = _tokenize(name1)
-    tokens2 = _tokenize(name2)
-    if not tokens1 or not tokens2:
-        return 0.0
-
-    all_tokens = tokens1 | tokens2
-    vec1 = Counter({t: 1 for t in tokens1})
-    vec2 = Counter({t: 1 for t in tokens2})
-
-    dot = sum(vec1[t] * vec2[t] for t in all_tokens)
-    mag1 = sum(v ** 2 for v in vec1.values()) ** 0.5
-    mag2 = sum(v ** 2 for v in vec2.values()) ** 0.5
-    cosine = dot / (mag1 * mag2) if (mag1 * mag2) > 0 else 0.0
-
-    s1, s2 = name1.lower(), name2.lower()
-    lev = _levenshtein(s1, s2)
-    max_len = max(len(s1), len(s2), 1)
-    norm_lev = lev / max_len
-
-    return 0.7 * cosine + 0.3 * (1.0 - norm_lev)
-
-
-def _levenshtein(s1: str, s2: str) -> int:
-    if len(s1) < len(s2):
-        return _levenshtein(s2, s1)
-    if len(s2) == 0:
-        return len(s1)
-    prev_row = list(range(len(s2) + 1))
-    for i, c1 in enumerate(s1):
-        curr_row = [i + 1]
-        for j, c2 in enumerate(s2):
-            curr_row.append(min(prev_row[j + 1] + 1, curr_row[j] + 1,
-                                prev_row[j] + (c1 != c2)))
-        prev_row = curr_row
-    return prev_row[-1]
+import config
+from utils.string_similarity import name_similarity as _name_similarity, normalize_text as _norm
+from .models import OWSMatchResult, RuleEvalTrace
 
 
 def _check_name_match(customer: dict, watchlist: dict,
@@ -80,14 +35,14 @@ def _check_name_match(customer: dict, watchlist: dict,
 
 
 def _city_match(customer: dict, watchlist: dict) -> bool:
-    c = (customer.get("city") or "").lower().strip()
-    w = (watchlist.get("city") or "").lower().strip()
+    c = _norm(customer.get("city") or "")
+    w = _norm(watchlist.get("city") or "")
     return c != "" and c == w
 
 
 def _country_match(customer: dict, watchlist: dict) -> bool:
-    c = (customer.get("country") or "").upper().strip()
-    w = (watchlist.get("country") or "").upper().strip()
+    c = _norm(customer.get("country") or "")
+    w = _norm(watchlist.get("country") or "")
     return c != "" and c == w
 
 
@@ -120,7 +75,7 @@ def _yob_match(customer: dict, watchlist: dict) -> bool:
     return y1 is not None and y2 is not None and y1 == y2
 
 
-def _dob_similar(customer: dict, watchlist: dict, tolerance_years: int = 2) -> bool:
+def _dob_similar(customer: dict, watchlist: dict, tolerance_years: int = config.DOB_TOLERANCE_YEARS) -> bool:
     d1 = _get_dob(customer)
     d2 = _get_dob(watchlist)
     if d1 is None or d2 is None:
@@ -280,7 +235,7 @@ class OWSRule:
                 return None
 
         # Rule fires — return opaque result
-        return OWSMatchResult(
+        return OWSMatchResult(  # type: ignore[return-value]
             customer_id=customer.get("customer_id", ""),
             watchlist_id=watchlist_entry.get("watchlist_id", ""),
             rule_family=self.rule_family,
@@ -295,6 +250,49 @@ class OWSRule:
             watchlist_country=watchlist_entry.get("country", ""),
             watchlist_dob=str(watchlist_entry.get("dob", "")) if watchlist_entry.get("dob") else None,
             customer_dob=str(customer.get("dob", "")) if customer.get("dob") else None,
+            customer_street=customer.get("street", ""),
+            customer_building=customer.get("house_or_building", ""),
+            customer_district=customer.get("district", ""),
+            customer_postal=customer.get("postal_code", ""),
+            watchlist_street=watchlist_entry.get("street", ""),
+            watchlist_building=watchlist_entry.get("house_or_building", ""),
+            watchlist_district=watchlist_entry.get("district", ""),
+            watchlist_postal=watchlist_entry.get("postal_code", ""),
+        )
+
+    def evaluate_with_trace(self, customer: dict, watchlist_entry: dict) -> RuleEvalTrace:
+        """Evaluate this rule and return a full field-by-field trace regardless of outcome."""
+        d = self.defn
+        _, name_score = _check_name_match(customer, watchlist_entry, 0.0)
+        name_passed = name_score >= 0.75
+
+        city_ok    = _city_match(customer, watchlist_entry)
+        country_ok = _country_match(customer, watchlist_entry)
+
+        checks: dict = {
+            "name_score":   round(name_score, 3),
+            "name_passed":  name_passed,
+            "city_match":   city_ok,
+            "country_match": country_ok,
+        }
+        if d.requires_dob_exact:
+            checks["dob_exact"] = _dob_exact_match(customer, watchlist_entry)
+        if d.requires_yob:
+            checks["yob_match"] = _yob_match(customer, watchlist_entry)
+        if d.requires_dob_similar:
+            checks["dob_similar"] = _dob_similar(customer, watchlist_entry)
+        if d.requires_dob_conflict:
+            checks["dob_conflict"] = _dob_conflict(customer, watchlist_entry)
+
+        passed = self.evaluate(customer, watchlist_entry, 0.75) is not None
+        return RuleEvalTrace(
+            rule_code=self.rule_code,
+            rule_family=self.rule_family,
+            watchlist_name=watchlist_entry.get("name", ""),
+            watchlist_city=watchlist_entry.get("city", ""),
+            watchlist_country=watchlist_entry.get("country", ""),
+            field_checks=checks,
+            passed=passed,
         )
 
 
@@ -309,7 +307,7 @@ class CountryResidencyRisk:
         self._high_risk = high_risk_countries or set()
 
     def evaluate(self, customer, watchlist_entry, name_threshold=0.75):
-        country = (customer.get("country") or "").upper().strip()
+        country = _norm(customer.get("country") or "").upper()
         if country not in self._high_risk:
             return None
         return OWSMatchResult(
@@ -325,6 +323,21 @@ class CountryResidencyRisk:
             watchlist_name=watchlist_entry.get("name", ""),
             watchlist_city=watchlist_entry.get("city", ""),
             watchlist_country=watchlist_entry.get("country", ""),
+            customer_street=customer.get("street", ""),
+            customer_building=customer.get("house_or_building", ""),
+            customer_district=customer.get("district", ""),
+            customer_postal=customer.get("postal_code", ""),
+        )
+
+
+    def evaluate_with_trace(self, customer: dict, watchlist_entry: dict) -> RuleEvalTrace:
+        country = _norm(customer.get("country") or "").upper()
+        risk_hit = country in self._high_risk
+        return RuleEvalTrace(
+            rule_code=self.rule_code, rule_family=self.rule_family,
+            watchlist_name="", watchlist_city="", watchlist_country="",
+            field_checks={"residency_country": country, "is_high_risk": risk_hit},
+            passed=risk_hit,
         )
 
 
@@ -337,7 +350,7 @@ class CountryNationalityRisk:
         self._high_risk = high_risk_countries or set()
 
     def evaluate(self, customer, watchlist_entry, name_threshold=0.75):
-        nationality = (customer.get("nationality") or "").upper().strip()
+        nationality = _norm(customer.get("nationality") or "").upper()
         if nationality not in self._high_risk:
             return None
         return OWSMatchResult(
@@ -353,6 +366,21 @@ class CountryNationalityRisk:
             watchlist_name=watchlist_entry.get("name", ""),
             watchlist_city=watchlist_entry.get("city", ""),
             watchlist_country=watchlist_entry.get("country", ""),
+            customer_street=customer.get("street", ""),
+            customer_building=customer.get("house_or_building", ""),
+            customer_district=customer.get("district", ""),
+            customer_postal=customer.get("postal_code", ""),
+        )
+
+
+    def evaluate_with_trace(self, customer: dict, watchlist_entry: dict) -> RuleEvalTrace:
+        nationality = _norm(customer.get("nationality") or "").upper()
+        risk_hit = nationality in self._high_risk
+        return RuleEvalTrace(
+            rule_code=self.rule_code, rule_family=self.rule_family,
+            watchlist_name="", watchlist_city="", watchlist_country="",
+            field_checks={"nationality": nationality or "N/A", "is_high_risk": risk_hit},
+            passed=risk_hit,
         )
 
 
@@ -365,7 +393,7 @@ class CtrpResidencyRisk:
         self._ctrp_cities = ctrp_cities or set()
 
     def evaluate(self, customer, watchlist_entry, name_threshold=0.75):
-        city = (customer.get("city") or "").lower().strip()
+        city = _norm(customer.get("city") or "").lower()
         if city not in self._ctrp_cities:
             return None
         return OWSMatchResult(
@@ -381,6 +409,21 @@ class CtrpResidencyRisk:
             watchlist_name=watchlist_entry.get("name", ""),
             watchlist_city=watchlist_entry.get("city", ""),
             watchlist_country=watchlist_entry.get("country", ""),
+            customer_street=customer.get("street", ""),
+            customer_building=customer.get("house_or_building", ""),
+            customer_district=customer.get("district", ""),
+            customer_postal=customer.get("postal_code", ""),
+        )
+
+
+    def evaluate_with_trace(self, customer: dict, watchlist_entry: dict) -> RuleEvalTrace:
+        city = _norm(customer.get("city") or "").lower()
+        ctrp_hit = city in self._ctrp_cities
+        return RuleEvalTrace(
+            rule_code=self.rule_code, rule_family=self.rule_family,
+            watchlist_name="", watchlist_city="", watchlist_country="",
+            field_checks={"customer_city": customer.get("city", "N/A"), "is_ctrp_city": ctrp_hit},
+            passed=ctrp_hit,
         )
 
 

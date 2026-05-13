@@ -149,6 +149,12 @@ def train():
     joblib.dump(model, model_path)
     print(f"  Model saved: {model_path}")
 
+    # Also save native XGBoost JSON format — avoids null-byte errors when
+    # SHAP's TreeExplainer inspects the booster on Windows.
+    json_path = os.path.join(MODEL_DIR, "xgboost_geo_model.json")
+    model.get_booster().save_model(json_path)
+    print(f"  Booster JSON saved: {json_path}")
+
     print("\n" + "=" * 60)
     print("  Training pipeline complete.")
     print("=" * 60)

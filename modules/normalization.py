@@ -12,19 +12,51 @@ from dataclasses import dataclass
 
 # Stage 1: Abbreviation expansion dictionary
 ABBREVIATIONS = {
+    # Street types — English
     "st.": "street", "st": "street",
     "rd.": "road", "rd": "road",
-    "ave.": "avenue", "ave": "avenue",
+    "ave.": "avenue", "ave": "avenue", "av": "avenue",
     "blvd.": "boulevard", "blvd": "boulevard",
     "apt.": "apartment", "apt": "apartment",
     "dr.": "drive", "dr": "drive",
     "ln.": "lane", "ln": "lane",
     "ct.": "court", "ct": "court",
     "pl.": "place", "pl": "place",
+    "hwy": "highway", "hwy.": "highway",
+    "pkwy": "parkway", "pkwy.": "parkway",
+    "cir": "circle", "cir.": "circle",
+    "sq": "square", "sq.": "square",
+    "bldg": "building", "bldg.": "building",
+    "flr": "floor", "flr.": "floor",
+    # Directions
     "w.": "west", "w": "west",
     "e.": "east", "e": "east",
     "n.": "north", "n": "north",
     "s.": "south", "s": "south",
+    "nw": "northwest", "ne": "northeast",
+    "sw": "southwest", "se": "southeast",
+    # South Asian street types
+    "ngr": "nagar",
+    "mg": "marg",
+    "col": "colony",
+    "mkt": "market",
+    "cmpd": "compound",
+    "extn": "extension",
+    "encl": "enclave",
+    "sec": "sector",
+    "soc": "society",
+    "chowk": "chowk",
+    "gali": "gali",
+    # Middle Eastern / Arabic street types
+    "rua": "street",    # Portuguese (Lisbon)
+    "str": "street",    # German/Eastern European
+    "strasse": "street",
+    "straße": "street",
+    "calle": "street",  # Spanish
+    "rue": "street",    # French
+    "via": "street",    # Italian
+    "sharia": "street", # Arabic
+    "tariq": "road",    # Arabic (road — note: also a name, context-dependent)
 }
 
 # Stage 2: Country name -> ISO 3166-1 alpha-2
@@ -120,19 +152,127 @@ COUNTRY_MAP = {
 
 # Stage 3: City name resolution — historical/variant names to canonical
 CITY_ALIASES = {
-    "bombay": "Mumbai", "calcutta": "Kolkata", "madras": "Chennai",
-    "bangalore": "Bangalore", "benares": "Varanasi", "baroda": "Vadodara",
-    "peking": "Beijing", "canton": "Guangzhou", "nanking": "Nanjing",
-    "saigon": "Ho Chi Minh City", "rangoon": "Yangon", "batavia": "Jakarta",
-    "koln": "Cologne", "köln": "Cologne", "moskva": "Moscow",
-    "moskow": "Moscow", "roma": "Rome", "wien": "Vienna",
-    "praha": "Prague", "warszawa": "Warsaw", "bucuresti": "Bucharest",
-    "kobenhavn": "Copenhagen", "kobenhaven": "Copenhagen",
-    "constantinople": "Istanbul", "byzantium": "Istanbul",
+    # ── South Asia ────────────────────────────────────────────────────────────
+    "bombay": "Mumbai", "mumbay": "Mumbai",
+    "calcutta": "Kolkata", "kolcata": "Kolkata",
+    "madras": "Chennai",
+    "bangalore": "Bengaluru",
+    "benares": "Varanasi", "banaras": "Varanasi", "kashi": "Varanasi",
+    "baroda": "Vadodara",
+    "poona": "Pune",
+    "allahabad": "Prayagraj",
+    "dacca": "Dhaka", "daka": "Dhaka",
+    "dilli": "Delhi", "new delhi": "Delhi",
+    "islamabad": "Islamabad",
+
+    # ── East Asia ─────────────────────────────────────────────────────────────
+    "peking": "Beijing", "peiping": "Beijing",
+    "canton": "Guangzhou",
+    "nanking": "Nanjing", "nankin": "Nanjing",
+    "mukden": "Shenyang",
+    "port arthur": "Dalian",
+    "formosa": "Taipei",
+    "edo": "Tokyo",
+    "chosen": "Seoul",
+
+    # ── Southeast Asia ────────────────────────────────────────────────────────
+    "saigon": "Ho Chi Minh City",
+    "rangoon": "Yangon", "rangun": "Yangon",
+    "batavia": "Jakarta",
+    "siam": "Bangkok",
+    "phnom penh": "Phnom Penh",
+
+    # ── Middle East / Arabian Peninsula ──────────────────────────────────────
+    "jiddah": "Jeddah", "jedda": "Jeddah", "jidda": "Jeddah",
+    "riyad": "Riyadh", "riad": "Riyadh",
+    "cabul": "Kabul", "qabul": "Kabul",
+    "teheran": "Tehran", "tehran": "Tehran",
+    "bagdad": "Baghdad", "baghdad": "Baghdad",
+    "mosul": "Mosul", "mawsil": "Mosul",
+    "basra": "Basra", "basrah": "Basra", "busra": "Basra",
+    "aleppo": "Aleppo", "haleb": "Aleppo", "halab": "Aleppo",
+    "antioch": "Antakya",
+    "smyrna": "Izmir",
+    "adrianople": "Edirne",
+    "beyrouth": "Beirut", "bayrut": "Beirut",
+    "amman": "Amman", "ammann": "Amman",
+    "aden": "Aden",
+    "muscat": "Muscat", "masqat": "Muscat",
+
+    # ── Central Asia ──────────────────────────────────────────────────────────
+    "tashkend": "Tashkent",
+    "samarkand": "Samarkand", "samarqand": "Samarkand",
+    "bukhara": "Bukhara", "buxoro": "Bukhara",
+    "alma ata": "Almaty", "alma-ata": "Almaty",
+    "frunze": "Bishkek",
+    "ashkhabad": "Ashgabat",
+
+    # ── Africa ────────────────────────────────────────────────────────────────
+    "salisbury": "Harare",
+    "lourenco marques": "Maputo",
+    "leopoldville": "Kinshasa",
+    "stanleyville": "Kisangani",
+    "elizabethville": "Lubumbashi",
+    "fort lamy": "N'Djamena",
+    "dahomey": "Cotonou",
+    "abidjan": "Abidjan",
+    "bathurst": "Banjul",
+    "dakar": "Dakar",
+
+    # ── Eastern Europe ────────────────────────────────────────────────────────
     "leningrad": "Saint Petersburg", "petrograd": "Saint Petersburg",
-    "salisbury": "Harare", "lourenco marques": "Maputo",
-    "edo": "Tokyo", "siam": "Bangkok",
-    "mumbay": "Mumbai", "dilli": "Delhi", "new delhi": "Delhi",
+    "stalingrad": "Volgograd",
+    "königsberg": "Kaliningrad", "konigsberg": "Kaliningrad",
+    "danzig": "Gdansk",
+    "breslau": "Wroclaw",
+    "stettin": "Szczecin",
+    "pressburg": "Bratislava",
+    "lemberg": "Lviv", "lwow": "Lviv",
+    "czernowitz": "Chernivtsi",
+    "konstantinopel": "Istanbul", "byzantium": "Istanbul",
+    "constantinople": "Istanbul",
+
+    # ── Western Europe ────────────────────────────────────────────────────────
+    "koln": "Cologne", "köln": "Cologne",
+    "moskva": "Moscow", "moskow": "Moscow",
+    "roma": "Rome",
+    "wien": "Vienna",
+    "praha": "Prague",
+    "warszawa": "Warsaw",
+    "bucuresti": "Bucharest",
+    "kobenhavn": "Copenhagen", "kobenhaven": "Copenhagen",
+    "lissabon": "Lisbon", "lisboa": "Lisbon",
+    "munchen": "Munich", "münchen": "Munich", "muenchen": "Munich",
+    "zurich": "Zurich", "zürich": "Zurich", "zuerich": "Zurich",
+    "geneve": "Geneva", "genf": "Geneva",
+    "bale": "Basel", "basel": "Basel",
+    "bruxelles": "Brussels", "brussel": "Brussels",
+    "den haag": "The Hague", "s-gravenhage": "The Hague",
+    "aix la chapelle": "Aachen",
+    "nuremberg": "Nuremberg", "nurnberg": "Nuremberg", "nürnberg": "Nuremberg",
+    "helsingfors": "Helsinki",
+    "christiania": "Oslo",
+    "gothenburg": "Gothenburg", "goteborg": "Gothenburg", "göteborg": "Gothenburg",
+
+    # ── Americas ──────────────────────────────────────────────────────────────
+    "new amsterdam": "New York",
+    "saint domingue": "Port-au-Prince",
+
+    # ── Spelling / transliteration variants already in base but re-affirmed ───
+    "mumbai": "Mumbai",
+    "kolkata": "Kolkata",
+    "chennai": "Chennai",
+    "bengaluru": "Bengaluru",
+    "beijing": "Beijing",
+    "yangon": "Yangon",
+    "jakarta": "Jakarta",
+    "istanbul": "Istanbul",
+    "volgograd": "Volgograd",
+    "gdansk": "Gdansk",
+    "wroclaw": "Wroclaw",
+    "lviv": "Lviv",
+    "bratislava": "Bratislava",
+    "edinburgh": "Edinburgh",
 }
 
 # City names commonly used as street names (token suppression targets)
@@ -181,13 +321,19 @@ def _resolve_country(country_raw: str) -> str:
 
 
 def _resolve_city(city_raw: str) -> str:
-    """Stage 3: Resolve city to canonical English name."""
-    key = city_raw.lower().strip().strip(".,;:-")
+    """Stage 3: Resolve city to canonical English name.
+
+    Applies normalize_text() first so obfuscated inputs like 'S t r a s b o u r g'
+    are collapsed before alias lookup and title-casing.
+    """
+    from utils.string_similarity import normalize_text as _nt
+    normalised = _nt(city_raw)
+    key = normalised.lower().strip().strip(".,;:-")
     canonical = CITY_ALIASES.get(key)
     if canonical:
         return canonical
-    # Title-case the input as fallback
-    return city_raw.strip().title()
+    # Title-case the normalised form as fallback
+    return normalised.strip().title()
 
 
 def _detect_street_suppression(address_text: str, resolved_city: str) -> tuple[bool, list]:
